@@ -8,6 +8,8 @@ updates:
       actions: { patterns: ["*"] }
   - package-ecosystem: pip
     directory: /
+    # The file sets minimums, so raise one only when a new release needs it.
+    versioning-strategy: increase-if-necessary
     schedule: { interval: monthly }
     cooldown: { default-days: 7 }
   - package-ecosystem: npm
@@ -16,3 +18,6 @@ updates:
     cooldown: { default-days: 7 }
     groups:
       frontend: { patterns: ["*"], update-types: [minor, patch] }
+    ignore:
+      # Must match the major version of React, or charts miss their children.
+      - { dependency-name: react-is, update-types: ["version-update:semver-major"] }

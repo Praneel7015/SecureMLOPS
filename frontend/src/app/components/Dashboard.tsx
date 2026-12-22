@@ -750,7 +750,7 @@ export function Dashboard({
           content={<ChartTooltipContent />}
           labelFormatter={(value) => `Epoch ${value}`}
         />
-        <Legend verticalAlign="top" height={24} iconType="circle" />
+        <Legend verticalAlign="top" height={24} iconType="circle" itemSorter={null} />
         {lines.map((line) => (
           <Line
             key={line.key}
@@ -1920,7 +1920,7 @@ export function Dashboard({
                         <XAxis dataKey="index" tickLine={false} axisLine={false} />
                         <YAxis tickLine={false} axisLine={false} domain={[0, 1]} />
                         <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
-                        <Legend verticalAlign="top" height={24} iconType="circle" />
+                        <Legend verticalAlign="top" height={24} iconType="circle" itemSorter={null} />
                         <Line type="monotone" dataKey="driftScore" stroke="var(--color-driftScore)" strokeWidth={2.5} dot={{ r: 3 }} connectNulls isAnimationActive={false} />
                         <Line type="monotone" dataKey="driftAvg" stroke="var(--color-driftAvg)" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
                       </LineChart>

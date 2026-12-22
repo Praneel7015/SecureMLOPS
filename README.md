@@ -243,7 +243,8 @@ SecureMLOPS/
 │   └── service.py
 ├── auth/                      # Authentication utilities
 │   ├── auth_service.py
-│   └── users.json
+│   ├── secret_key.py          # Signs login sessions
+│   └── set_password.py        # Creates users, resets passwords
 ├── config/                    # Integrity + config assets
 │   └── integrity.json
 ├── training/                  # Training pipeline + registries
@@ -381,10 +382,19 @@ python main.py
 
 ## Login Credentials
 
-The current app uses the following users from `auth/users.json`:
+No account exists by default. Sign up in the app, or create a user on the command line:
 
-- `person1` / `secure123`
-- `person2` / `secure123`
+```powershell
+python -m auth.set_password person1
+```
+
+The sample training history belongs to `person1` and `person2`, so create those names to
+see it. The same command resets a password. Accounts are stored in `auth/users.json`,
+which Git ignores. The earlier demo password was public, so the app refuses it.
+
+Login sessions are signed with `APP_SECRET_KEY`. Without it, the app creates a random key
+in `auth/secret_key.txt`, which Git also ignores. Set the variable when several servers
+share logins.
 
 ## How The Integrity Check Works
 

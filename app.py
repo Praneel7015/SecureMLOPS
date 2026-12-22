@@ -44,6 +44,7 @@ from telemetry.events import EventSeverity, EventSource, EventType, emit_event
 from telemetry.aggregator import get_dashboard_summary, get_recent_activity, get_security_event_summary, get_system_status
 from telemetry.queries import export_events, query_events, get_event_by_id
 
+from auth.secret_key import load_secret_key
 from access_analysis import analyse_request
 
 
@@ -64,7 +65,7 @@ DATASET_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MODEL_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = os.environ.get("APP_SECRET_KEY", "mini-project-secret-key")
+app.config["SECRET_KEY"] = load_secret_key()
 app.config["MAX_CONTENT_LENGTH"] = MAX_DATASET_UPLOAD_BYTES
 app.config["UPLOAD_FOLDER"] = str(UPLOAD_DIR)
 

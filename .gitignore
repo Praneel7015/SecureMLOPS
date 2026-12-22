@@ -45,6 +45,8 @@ uploads/*
 !uploads/.gitkeep
 TODO.md
 # Local secrets and overrides
+auth/users.json
+auth/secret_key.txt
 .env
 .env.*
 

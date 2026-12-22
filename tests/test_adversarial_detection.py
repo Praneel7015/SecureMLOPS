@@ -76,10 +76,7 @@ def _assert_minimal_adversarial_keys(result: dict) -> None:
 @requires_adv_ckpt
 def test_adv_checkpoint_loads_into_unified_detector() -> None:
     det = adv.UnifiedDetector()
-    try:
-        state = torch.load(ADV_CKPT_PATH, map_location="cpu", weights_only=True)
-    except TypeError:
-        state = torch.load(ADV_CKPT_PATH, map_location="cpu")
+    state = torch.load(ADV_CKPT_PATH, map_location="cpu", weights_only=True)
     det.load_state_dict(state, strict=True)
     det.eval()
     x = torch.randn(1, adv.COMBINED_DIM)

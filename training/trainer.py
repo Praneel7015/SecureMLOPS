@@ -212,14 +212,15 @@ def run_training_job(job_id: str, dataset_dir: str, config: dict[str, Any], owne
 
     except Exception as exc:
         logger.exception("Training job failed: %s", exc)
-        progress_tracker.update_job(job_id, status="failed", error=str(exc))
-        progress_tracker.append_log(job_id, f"Training failed: {exc}")
+        reason = f"Training failed ({type(exc).__name__}). The server log has the details."
+        progress_tracker.update_job(job_id, status="failed", error=reason)
+        progress_tracker.append_log(job_id, reason)
         emit_event(
             severity=EventSeverity.HIGH,
             event_type=EventType.TRAINING_FAILED,
             source=EventSource.TRAINING,
             title="Training failed",
-            description=str(exc),
+            description=reason,
             metadata={"job_id": job_id, "model_type": config.get("model_type")},
             owner=owner,
         )

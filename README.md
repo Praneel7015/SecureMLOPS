@@ -140,6 +140,8 @@ Dev URL: `http://127.0.0.1:5173`
 - `classes.json` must match dataset folder names.
 - Uploaded checkpoints are validated before loading and must include required metadata.
 - Only ResNet18, EfficientNet-B0, and MobileNetV3 checkpoints are accepted.
+- Only files that really are JPG or PNG images are accepted, whatever their name says.
+- Five failed logins to an account pause it for 15 minutes.
 
 ## Dataset Poisoning Scan
 
@@ -199,8 +201,7 @@ Set `FLASK_DEBUG=1` to turn on the debugger and automatic reload.
 
 ## Additional Docs
 
-- `steps.md` - End-to-end command checklist for setup, run, and validation.
-- `summary.md` - High-level project summary and architecture notes.
+- [`docs/security.md`](docs/security.md) - Security controls, their tests, the remaining risks and steps after an update.
 
 ## Project Structure
 
@@ -394,16 +395,24 @@ which Git ignores. The earlier demo password was public, so the app refuses it.
 
 Login sessions are signed with `APP_SECRET_KEY`. Without it, the app creates a random key
 in `auth/secret_key.txt`, which Git also ignores. Set the variable when several servers
-share logins.
+share logins. Set `APP_HTTPS=1` when browsers reach the app over HTTPS, so that the login
+cookie is never sent over HTTP.
+
+Google sign-in creates its own account. It does not open an account that was made with a
+password, even when the email is the same.
 
 ## How The Integrity Check Works
 
-The integrity layer verifies two things:
+The integrity layer verifies three things:
 
-- Protected source files listed in `config/integrity.json`
+- Protected source and detector files listed in `config/integrity.json`
+- The private detector weights, once `python modelinti.py` has recorded them
 - The fingerprint of the initialized EfficientNet-B0 model weights
 
 This means the app is not only checking whether key code files changed, but also whether the loaded model weights still match the expected fingerprint.
+
+After you change a protected file, run `python modelinti.py` and commit the new hashes.
+Otherwise the app blocks every analysis. See [`docs/security.md`](docs/security.md).
 
 ## Sample Workflow
 
@@ -425,7 +434,6 @@ This means the app is not only checking whether key code files changed, but also
 ## Future Improvements
 
 - Add unit tests for the security pipeline
-- Add admin tools for regenerating integrity fingerprints safely
 - Add per-stage timing metrics in the UI
 - Add Docker support
 

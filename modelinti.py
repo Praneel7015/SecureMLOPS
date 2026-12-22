@@ -1,10 +1,7 @@
+"""Record the hashes of protected files after a wanted change: python modelinti.py"""
 
-from utils.file_hash import sha256_for_file
-from pathlib import Path
+from integrity.checker import update_hashes
 
-files = ["Detection/model_loader.py", "Detection/predictor.py"]
-BASE_DIR = Path(".").resolve()
-
-for f in files:
-    path = BASE_DIR / f
-    print(f"{f}: {sha256_for_file(path)}")
+if __name__ == "__main__":
+    for name, digest in update_hashes().items():
+        print(f"{name}: {digest}")

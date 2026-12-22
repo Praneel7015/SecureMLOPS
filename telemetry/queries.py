@@ -80,6 +80,7 @@ SECURITY_EVENT_TYPES = (
     *CATEGORY_EVENT_TYPES["adversarial"],
     *CATEGORY_EVENT_TYPES["poisoning"],
     *CATEGORY_EVENT_TYPES["integrity"],
+    "access.login_throttled",
     "inference.high_risk",
     "inference.blocked",
     "validation.corrupted_image",
@@ -218,6 +219,12 @@ def get_event_by_id(event_id: str) -> dict[str, Any] | None:
     return fetch_event_by_id(event_id)
 
 
+def _csv_cell(value: Any) -> str:
+    """Spreadsheets run cells that start like a formula, so make those text."""
+    text = str(value)
+    return f"'{text}" if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
+
+
 def export_events(
     *,
     format: str = "json",
@@ -237,7 +244,8 @@ def export_events(
         )
         for event in events:
             writer.writerow(
-                [
+                _csv_cell(value)
+                for value in (
                     event["id"],
                     event["timestamp"],
                     event["severity"],
@@ -246,7 +254,7 @@ def export_events(
                     event["title"],
                     event["description"],
                     json.dumps(event.get("metadata") or {}),
-                ]
+                )
             )
         return buffer.getvalue(), "text/csv", f"security_events_{timestamp}.csv"
 

@@ -4,8 +4,8 @@ import os
 import shutil
 import time
 import uuid
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
+from pathlib import Path, PureWindowsPath
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -14,7 +14,9 @@ from flask import Flask, abort, g, redirect, request, send_from_directory, sessi
 from werkzeug.utils import secure_filename
 
 from auth.auth_service import (
+    UserStoreError,
     authenticate_user,
+    find_account,
     register_user,
     upsert_google_user,
     get_display_name,
@@ -25,13 +27,18 @@ from Detection.custom_pipeline import process_custom_image
 from Detection.model_loader import load_model as load_default_model
 from Detection.preprocessing import preprocess_image_with_size
 from decision.engine import decide_risk
-from rate_limit.service import RateLimiter
-from training.config import MAX_DATASET_UPLOAD_BYTES, MAX_MODEL_UPLOAD_BYTES, SUPPORTED_MODELS
+from rate_limit.service import AttemptLimiter, RateLimiter
+from training.config import (
+    DRIFT_BASELINE_DIR,
+    MAX_DATASET_UPLOAD_BYTES,
+    MAX_MODEL_UPLOAD_BYTES,
+    SUPPORTED_MODELS,
+)
 from training.job_manager import bootstrap_job_manager, submit_training_job
 from training.model_factory import load_model_from_checkpoint
 from training.registry import get_dataset, get_model, list_datasets, list_models, save_dataset_metadata
 from training.validator import safe_load_checkpoint, validate_dataset_zip, validate_training_config
-from utils.logging_setup import configure_logging, log_security_event
+from utils.logging_setup import configure_logging, log_security_event, one_line
 from validation.image_validator import validate_image_path, validate_image_upload
 from drift.baseline_manager import load_baseline
 from drift.detector import analyze_drift
@@ -55,6 +62,14 @@ DATASET_UPLOAD_DIR = UPLOAD_DIR / "datasets"
 MODEL_UPLOAD_DIR = UPLOAD_DIR / "models"
 IMAGE_DIR = BASE_DIR / "images"
 MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024
+# Form fields and part headers that come with an upload, or a whole small request.
+MAX_SMALL_REQUEST_BYTES = 1024 * 1024
+# Requests larger than this are refused before they are read.
+UPLOAD_LIMITS = {
+    "api_training_dataset_upload": MAX_DATASET_UPLOAD_BYTES,
+    "analyze": MAX_IMAGE_UPLOAD_BYTES + MAX_MODEL_UPLOAD_BYTES,
+    "api_inference": MAX_IMAGE_UPLOAD_BYTES + MAX_MODEL_UPLOAD_BYTES,
+}
 _REACT_DIST_CANDIDATES = [
     BASE_DIR / "frontend" / "dist",
     BASE_DIR / "Design SecureMLOPS UI" / "dist",  # legacy folder name fallback
@@ -67,8 +82,27 @@ MODEL_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = load_secret_key()
-app.config["MAX_CONTENT_LENGTH"] = MAX_DATASET_UPLOAD_BYTES
 app.config["UPLOAD_FOLDER"] = str(UPLOAD_DIR)
+# Set APP_HTTPS=1 when browsers reach the app over HTTPS.
+APP_HTTPS = os.environ.get("APP_HTTPS") == "1"
+app.config["SESSION_COOKIE_SECURE"] = APP_HTTPS
+# Strict would drop the cookie on the way back from Google.
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; "
+        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+}
+if APP_HTTPS:
+    SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=31536000"
 
 # ── Google OAuth (optional) ───────────────────────────────────────────────────
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
@@ -105,6 +139,8 @@ def _google_enabled() -> bool:
 
 
 rate_limiter = RateLimiter()
+login_limiter = AttemptLimiter(limit=5, window_seconds=15 * 60)
+register_limiter = AttemptLimiter(limit=20, window_seconds=15 * 60)
 configure_logging(BASE_DIR / "logs" / "security.log")
 init_event_store(BASE_DIR / "training_state" / "security_events.db")
 bootstrap_job_manager()
@@ -156,6 +192,35 @@ def _startup_banner(host: str, port: int) -> None:
 @app.before_request
 def _before():
     g.t0 = time.perf_counter()
+    limit = UPLOAD_LIMITS.get(request.endpoint, 0)
+    request.max_content_length = limit + MAX_SMALL_REQUEST_BYTES
+
+
+@app.before_request
+def _refuse_other_sites():
+    """Browsers say where a request came from, so forged forms are easy to refuse."""
+    if request.method == "POST" and request.headers.get("Sec-Fetch-Site") in {
+        "cross-site",
+        "same-site",
+    }:
+        return jsonify({"success": False, "message": "Requests from other sites are refused."}), 403
+
+
+@app.before_request
+def _check_session():
+    """Sign out sessions whose account is gone or has a new password."""
+    username = session.get("user")
+    if username is None:
+        return
+    record = get_user(username)
+    if record is None or record.get("session_token") != session.get("token"):
+        session.clear()
+
+
+def _start_session(key: str) -> None:
+    session.clear()
+    session["user"] = key
+    session["token"] = (get_user(key) or {}).get("session_token")
 
 
 @app.after_request
@@ -163,8 +228,9 @@ def _after(response):
     ms = (time.perf_counter() - g.t0) * 1000
     now = datetime.now().strftime("%H:%M:%S")
     method = request.method
-    path = request.path
+    path = one_line(request.path)
     code = response.status_code
+    response.headers.update(SECURITY_HEADERS)
 
     mc = _METHOD_COLORS.get(method, _WHITE)
     sc = _status_color(code)
@@ -182,12 +248,33 @@ def _after(response):
     return response
 
 
+PRIVATE_FIELDS = {"dataset_dir", "file_path", "drift_baseline_path"}
+
+
 def _wants_json() -> bool:
     return (
         request.is_json
         or request.args.get("format") == "json"
         or "application/json" in request.headers.get("Accept", "")
     )
+
+
+def _address() -> str:
+    return one_line(request.remote_addr)
+
+
+def _json_object() -> dict:
+    payload = request.get_json(silent=True)
+    return payload if isinstance(payload, dict) else {}
+
+
+def _limit_arg(default: int, highest: int) -> int:
+    return min(max(1, request.args.get("limit", default, type=int)), highest)
+
+
+def _public(record: dict) -> dict:
+    """Leave out where files are on the server."""
+    return {k: v for k, v in record.items() if k not in PRIVATE_FIELDS}
 
 
 def _serve_react_index():
@@ -243,21 +330,45 @@ def api_bootstrap():
 @app.route("/login", methods=["POST"])
 def login():
     if request.is_json:
-        payload = request.get_json(silent=True) or {}
+        payload = _json_object()
         identifier = str(payload.get("identifier") or payload.get("username") or "").strip()
         password = str(payload.get("password", ""))
     else:
         identifier = (request.form.get("identifier") or request.form.get("username") or "").strip()
         password = request.form.get("password", "")
 
+    # Counted per account and address, so one address cannot lock out another.
+    account = find_account(identifier)
+    attempt = (account or identifier.lower()[:254], request.remote_addr)
+    if not login_limiter.allow(attempt):
+        message = "Too many failed logins. Try again in 15 minutes."
+        if _wants_json():
+            return jsonify({"success": False, "message": message}), 429
+        return redirect(url_for("index", login_error=message))
+
     success, message, key = authenticate_user(identifier, password)
     if not success:
+        # An unknown name is not logged: people type passwords into that field.
+        _terminal_logger.warning(
+            "LOGIN_FAILED user=%s ip=%s", one_line(account or "(unknown)"), _address()
+        )
+        if account and login_limiter.used_up(attempt):
+            emit_event(
+                severity=EventSeverity.HIGH,
+                event_type=EventType.LOGIN_THROTTLED,
+                source=EventSource.ACCESS,
+                title="Repeated failed logins",
+                description=f"{login_limiter.limit} failed logins to this account in 15 minutes.",
+                metadata={"ip": request.remote_addr},
+                owner=account,
+            )
         if _wants_json():
             return jsonify({"success": False, "message": message}), 401
         return redirect(url_for("index", login_error=message))
 
-    session["user"] = key
-    _terminal_logger.info("LOGIN  user=%s ip=%s", key, request.remote_addr)
+    login_limiter.reset(attempt)
+    _start_session(key)
+    _terminal_logger.info("LOGIN user=%s ip=%s", one_line(key), _address())
     if _wants_json():
         return jsonify(
             {
@@ -272,8 +383,14 @@ def login():
 
 @app.route("/register", methods=["POST"])
 def register():
+    if not register_limiter.allow(request.remote_addr):
+        message = "Too many sign-ups. Try again in 15 minutes."
+        if _wants_json():
+            return jsonify({"success": False, "message": message}), 429
+        return redirect(url_for("index", register_error=message))
+
     if request.is_json:
-        payload = request.get_json(silent=True) or {}
+        payload = _json_object()
     else:
         payload = request.form
     name = str(payload.get("name", "")).strip()
@@ -287,8 +404,8 @@ def register():
         return redirect(url_for("index", register_error=message))
 
     # Sign the new user in immediately.
-    session["user"] = key
-    _terminal_logger.info("SIGNUP user=%s ip=%s", key, request.remote_addr)
+    _start_session(key)
+    _terminal_logger.info("SIGNUP user=%s ip=%s", one_line(key), _address())
     if _wants_json():
         return jsonify(
             {
@@ -316,7 +433,7 @@ def auth_google_callback():
         token = google_oauth.authorize_access_token()
         info = token.get("userinfo") or google_oauth.userinfo()
     except Exception as exc:  # pragma: no cover - upstream/transport guard
-        _terminal_logger.info("GOOGLE auth failed: %s", exc)
+        _terminal_logger.warning("GOOGLE auth failed: %s", one_line(exc))
         return redirect(f"{FRONTEND_HOME}?auth_error=google_failed")
 
     google_id = info.get("sub")
@@ -325,9 +442,13 @@ def auth_google_callback():
     if not google_id:
         return redirect(f"{FRONTEND_HOME}?auth_error=google_failed")
 
-    key = upsert_google_user(google_id, email, name)
-    session["user"] = key
-    _terminal_logger.info("LOGIN  user=%s ip=%s (google)", key, request.remote_addr)
+    verified = info.get("email_verified") in (True, "true")
+    key = upsert_google_user(google_id, email, name, email_verified=verified)
+    if key is None:
+        _terminal_logger.warning("GOOGLE email in use ip=%s", _address())
+        return redirect(f"{FRONTEND_HOME}?auth_error=email_in_use")
+    _start_session(key)
+    _terminal_logger.info("LOGIN user=%s ip=%s (google)", one_line(key), _address())
     return redirect(FRONTEND_HOME)
 
 
@@ -362,7 +483,7 @@ def api_training_dataset_upload():
     dataset_id = uuid.uuid4().hex
     dataset_dir = DATASET_UPLOAD_DIR / dataset_id
     dataset_dir.mkdir(parents=True, exist_ok=True)
-    zip_path = dataset_dir / secure_filename(dataset_file.filename)
+    zip_path = dataset_dir / "upload.zip"
     dataset_file.save(zip_path)
 
     validation = validate_dataset_zip(zip_path, dataset_dir)
@@ -431,7 +552,7 @@ def api_training_dataset_upload():
         {
             "success": True,
             "message": "Dataset uploaded, validated, and security scanned.",
-            "dataset": record,
+            "dataset": _public(record),
             "security_report": poisoning_scan,
         }
     )
@@ -447,15 +568,13 @@ def api_training_dataset_image(dataset_id: str, relative_path: str):
     if not dataset:
         return jsonify({"success": False, "message": "Dataset not found."}), 404
     owner = dataset.get("owner")
-    if owner and owner != username:
+    if owner != username:
         return jsonify({"success": False, "message": "Dataset access denied."}), 403
 
-    dataset_dir = Path(str(dataset.get("dataset_dir", "")))
-    image_path = (dataset_dir / relative_path).resolve()
-    if dataset_dir.resolve() not in image_path.parents or not image_path.is_file():
+    dataset_dir = dataset.get("dataset_dir")
+    if not dataset_dir:
         return jsonify({"success": False, "message": "Image not found."}), 404
-
-    return send_from_directory(image_path.parent, image_path.name)
+    return send_from_directory(dataset_dir, relative_path)
 
 
 @app.route("/api/training/datasets", methods=["GET"])
@@ -463,7 +582,7 @@ def api_training_dataset_list():
     username = session.get("user")
     if not username:
         return jsonify({"success": False, "message": "Please log in to view datasets."}), 401
-    return jsonify({"success": True, "datasets": list_datasets(owner=username)})
+    return jsonify({"success": True, "datasets": [_public(d) for d in list_datasets(owner=username)]})
 
 
 @app.route("/api/training/start", methods=["POST"])
@@ -476,7 +595,7 @@ def api_training_start():
     if not rate_state["allowed"]:
         return jsonify({"success": False, "message": rate_state["message"]}), 429
 
-    payload = request.get_json(silent=True) or {}
+    payload = _json_object()
     dataset_id = str(payload.get("dataset_id", "")).strip()
     if not dataset_id:
         return jsonify({"success": False, "message": "dataset_id is required."}), 400
@@ -485,7 +604,7 @@ def api_training_start():
     if not dataset:
         return jsonify({"success": False, "message": "Dataset not found."}), 404
     owner = dataset.get("owner")
-    if owner and owner != username:
+    if owner != username:
         return jsonify({"success": False, "message": "Dataset access denied."}), 403
 
     access_result = analyse_request(
@@ -523,8 +642,8 @@ def api_training_start():
 
     try:
         job = submit_training_job(dataset_id, dataset_dir, cleaned, owner=username)
-    except RuntimeError as exc:
-        return jsonify({"success": False, "message": str(exc)}), 429
+    except RuntimeError:
+        return jsonify({"success": False, "message": "Training queue is full. Try again later."}), 429
 
     return jsonify(
         {
@@ -564,7 +683,7 @@ def api_training_models():
     username = session.get("user")
     if not username:
         return jsonify({"success": False, "message": "Please log in to view models."}), 401
-    return jsonify({"success": True, "models": list_models(owner=username)})
+    return jsonify({"success": True, "models": [_public(m) for m in list_models(owner=username)]})
 
 
 @app.route("/api/training/models/<model_id>/download", methods=["GET"])
@@ -608,7 +727,7 @@ def api_dashboard_activity():
     username = session.get("user")
     if not username:
         return jsonify({"success": False, "message": "Please log in to view activity."}), 401
-    limit = min(int(request.args.get("limit", 20)), 100)
+    limit = _limit_arg(20, 100)
     return jsonify(
         {
             "success": True,
@@ -622,7 +741,7 @@ def api_dashboard_security_summary():
     username = session.get("user")
     if not username:
         return jsonify({"success": False, "message": "Please log in."}), 401
-    limit = min(int(request.args.get("limit", 10)), 50)
+    limit = _limit_arg(10, 50)
     return jsonify(
         {
             "success": True,
@@ -645,8 +764,8 @@ def api_security_events():
     if not username:
         return jsonify({"success": False, "message": "Please log in to view security logs."}), 401
 
-    page = max(1, int(request.args.get("page", 1)))
-    page_size = min(max(1, int(request.args.get("page_size", 50))), 200)
+    page = min(max(1, request.args.get("page", 1, type=int)), 1_000_000)
+    page_size = min(max(1, request.args.get("page_size", 50, type=int)), 200)
     since_id = request.args.get("since_id")
 
     result = query_events(
@@ -716,7 +835,7 @@ def api_security_events_export():
 def logout():
     user = session.get("user", "unknown")
     session.clear()
-    _terminal_logger.info("LOGOUT user=%s ip=%s", user, request.remote_addr)
+    _terminal_logger.info("LOGOUT user=%s ip=%s", one_line(user), _address())
     if _wants_json():
         return jsonify({"success": True, "message": "Logged out."})
     return redirect(url_for("index"))
@@ -749,14 +868,9 @@ def analyze():
     sample_images = list_sample_images()
 
     # ── Rate limiting ─────────────────────────────────────────────────────────
-    pipeline_mode = request.form.get("pipeline_mode", "inference")
-    rate_state = rate_limiter.check(
-        username,
-        request.remote_addr or "local",
-        mode=pipeline_mode,
-    )
+    rate_state = rate_limiter.check(username, request.remote_addr or "local")
     if not rate_state["allowed"]:
-        _terminal_logger.warning("RATE_LIMIT user=%s", username)
+        _terminal_logger.warning("RATE_LIMIT user=%s", one_line(username))
         decision = decide_risk(rate_limited=True)
         result.update(
             status=decision["status"],
@@ -803,7 +917,9 @@ def analyze():
         input_identifier = "__no_input__"
 
     if not is_valid:
-        _terminal_logger.warning("VALIDATE_FAIL user=%s reason=%s", username, validation_message)
+        _terminal_logger.warning(
+            "VALIDATE_FAIL user=%s reason=%s", one_line(username), one_line(validation_message)
+        )
         emit_event(
             severity=EventSeverity.WARNING,
             event_type=EventType.VALIDATION_IMAGE_FAILED,
@@ -889,14 +1005,14 @@ def analyze():
     access_result = analyse_request(
         user_id          = username,
         input_identifier = input_identifier,
-        request_type     = pipeline_mode,
+        request_type     = "inference",
         response_status  = "200",           # optimistic; updated below if blocked
     )
 
     if not access_result["allowed"]:
         _terminal_logger.warning(
             "ACCESS_BLOCK user=%s risk=%.3f reason=%s",
-            username, access_result["final_risk"], access_result["reason"],
+            one_line(username), access_result["final_risk"], access_result["reason"],
         )
         result.update(
             status              = "blocked",
@@ -928,7 +1044,9 @@ def analyze():
     if uploaded_model and uploaded_model.filename:
         custom_model, model_meta, model_error, model_path = _load_custom_model(uploaded_model)
         if model_error:
-            _terminal_logger.warning("MODEL_VALIDATE_FAIL user=%s reason=%s", username, model_error)
+            _terminal_logger.warning(
+                "MODEL_VALIDATE_FAIL user=%s reason=%s", one_line(username), one_line(model_error)
+            )
             event_type = EventType.INTEGRITY_MALFORMED_CHECKPOINT
             if "architecture" in model_error.lower():
                 event_type = EventType.INTEGRITY_ARCHITECTURE_MISMATCH
@@ -970,16 +1088,16 @@ def analyze():
                 ), 400
             return redirect(url_for("index"))
     # ── Save file ─────────────────────────────────────────────────────────────
-    ts = datetime.now().strftime("%Y%m%d%H%M%S")
     if uploaded_file and uploaded_file.filename:
-        filename = f"{ts}_{secure_filename(uploaded_file.filename)}"
-        file_path = _user_image_dir(username) / filename
+        filename = one_line(uploaded_file.filename)[:200]
+        suffix = ".png" if filename.lower().endswith(".png") else ".jpg"
+        file_path = _user_image_dir(username) / f"{uuid.uuid4().hex}{suffix}"
         uploaded_file.save(file_path)
-        selected_image_url = url_for("uploaded_file", filename=filename)
+        selected_image_url = url_for("uploaded_file", filename=file_path.name)
     else:
         sample_path = _safe_sample(selected_sample)
-        filename = f"{ts}_{sample_path.name}"
-        file_path = _user_image_dir(username) / filename
+        filename = sample_path.name
+        file_path = _user_image_dir(username) / f"{uuid.uuid4().hex}{sample_path.suffix}"
         shutil.copy2(sample_path, file_path)
         selected_image_url = url_for("sample_image", filename=sample_path.name)
 
@@ -1014,12 +1132,17 @@ def analyze():
             }
             _terminal_logger.info(
                 "MODEL_LOAD user=%s source=uploaded name=%s type=%s classes=%s",
-                username,
-                model_name,
+                one_line(username),
+                one_line(model_name),
                 model_type,
                 model_meta.get("num_classes"),
             )
-            _terminal_logger.info("INFERENCE user=%s file=%s model=%s", username, filename, model_name)
+            _terminal_logger.info(
+                "INFERENCE user=%s file=%s model=%s",
+                one_line(username),
+                one_line(filename),
+                one_line(model_name),
+            )
             detection = process_custom_image(
                 str(file_path),
                 custom_model,
@@ -1029,8 +1152,8 @@ def analyze():
             )
         else:
             from Detection.ml_pipeline import process_image
-            _terminal_logger.info("MODEL_LOAD user=%s source=default name=%s", username, model_name)
-            _terminal_logger.info("INFERENCE user=%s file=%s", username, filename)
+            _terminal_logger.info("MODEL_LOAD user=%s source=default name=%s", one_line(username), model_name)
+            _terminal_logger.info("INFERENCE user=%s file=%s", one_line(username), one_line(filename))
             detection = process_image(str(file_path))
     except Exception as exc:
         _terminal_logger.exception("ML_RUNTIME_UNAVAILABLE error=%s", exc)
@@ -1039,16 +1162,16 @@ def analyze():
             event_type=EventType.SYSTEM_BACKEND_FAILURE,
             source=EventSource.SYSTEM,
             title="ML runtime unavailable",
-            description=str(exc),
+            description=f"Analysis failed ({type(exc).__name__}).",
             metadata={"model_name": model_name, "model_source": model_source},
             owner=username,
         )
         _terminal_logger.warning(
             "MODEL_FALLBACK user=%s source=%s name=%s reason=%s",
-            username,
+            one_line(username),
             model_source,
-            model_name,
-            exc,
+            one_line(model_name),
+            type(exc).__name__,
         )
         decision = decide_risk(validation_error="ML runtime unavailable")
         result.update(
@@ -1118,19 +1241,20 @@ def analyze():
         drift_model = custom_model if custom_model is not None else load_default_model()
         drift_info = analyze_drift(drift_model, model_type, input_tensor, baseline, get_device())
     except Exception as exc:
+        _terminal_logger.exception("DRIFT_FAILURE")
         emit_event(
             severity=EventSeverity.WARNING,
             event_type=EventType.DRIFT_BASELINE_LOAD_FAILURE,
             source=EventSource.DRIFT,
             title="Drift baseline load failure",
-            description=str(exc),
+            description=f"Drift evaluation failed ({type(exc).__name__}).",
             metadata={"model_name": model_name, "model_type": model_type},
             owner=username,
         )
         drift_info = {
             "score": None,
             "severity": "UNAVAILABLE",
-            "status": f"Drift evaluation failed: {exc}",
+            "status": "Drift evaluation failed.",
             "distance": None,
             "z_score": None,
             "reference": None,
@@ -1157,7 +1281,7 @@ def analyze():
                 "runtime_poison_suspicion": False,
                 "runtime_poison_probability": None,
                 "runtime_poison_severity": "UNAVAILABLE",
-                "runtime_poison_status": f"Runtime suspicion analysis unavailable: {exc}",
+                "runtime_poison_status": "Runtime suspicion analysis unavailable.",
                 "runtime_poison_available": False,
             },
         )
@@ -1184,11 +1308,11 @@ def analyze():
 
     _terminal_logger.info(
         "DECISION user=%s verdict=%s risk=%s action=%s label=%s conf=%.2f",
-        username,
+        one_line(username),
         detection["verdict"],
         decision["risk"],
         decision["action"],
-        detection["label"],
+        one_line(detection["label"]),
         detection["confidence"],
     )
 
@@ -1277,21 +1401,19 @@ def _now() -> str:
 
 
 def list_sample_images() -> list:
-    allowed = {".jpg", ".jpeg", ".png"}
     return [
-        {"name": p.name, "url": url_for("sample_image", filename=p.name)}
-        for p in sorted(IMAGE_DIR.iterdir())
-        if p.is_file() and p.suffix.lower() in allowed
+        {"name": p.name, "url": url_for("sample_image", filename=p.name)} for p in _sample_paths()
     ]
 
 
+def _sample_paths() -> list[Path]:
+    allowed = {".jpg", ".jpeg", ".png"}
+    return [p for p in sorted(IMAGE_DIR.iterdir()) if p.is_file() and p.suffix.lower() in allowed]
+
+
 def _safe_sample(filename: str):
-    if not filename:
-        return None
-    candidate = (IMAGE_DIR / filename).resolve()
-    if IMAGE_DIR.resolve() not in candidate.parents or not candidate.is_file():
-        return None
-    return candidate
+    """Find a sample by its name. User text never becomes part of a path."""
+    return next((p for p in _sample_paths() if p.name == filename), None)
 
 
 def _sample_url(selected_sample: str):
@@ -1315,8 +1437,8 @@ def _load_drift_baseline(model_meta: dict | None) -> dict | None:
         return baseline
     path = model_meta.get("drift_baseline_path")
     if path:
-        loaded = load_baseline(Path(path))
-        return loaded
+        # The path comes from an uploaded file, so take only the name from it.
+        return load_baseline(DRIFT_BASELINE_DIR / PureWindowsPath(str(path)).name)
     return None
 
 
@@ -1328,8 +1450,7 @@ def _load_custom_model(uploaded_model):
     if not filename.lower().endswith((".pt", ".pth")):
         return None, None, "Only .pt checkpoints are supported.", None
 
-    ts = datetime.now().strftime("%Y%m%d%H%M%S")
-    model_path = MODEL_UPLOAD_DIR / f"{ts}_{filename}"
+    model_path = MODEL_UPLOAD_DIR / f"{uuid.uuid4().hex}.pt"
     uploaded_model.save(model_path)
 
     if model_path.stat().st_size > MAX_MODEL_UPLOAD_BYTES:
@@ -1344,9 +1465,10 @@ def _load_custom_model(uploaded_model):
 
     try:
         model, meta = load_model_from_checkpoint(checkpoint, device)
-    except Exception as exc:
+    except Exception:
+        _terminal_logger.exception("MODEL_LOAD failed")
         model_path.unlink(missing_ok=True)
-        return None, None, f"Failed to load model: {exc}", None
+        return None, None, "Failed to load model: its weights do not fit its model type.", None
 
     meta["model_name"] = filename
     meta["checkpoint_loaded"] = True
@@ -1593,8 +1715,15 @@ def _join_reasons(reasons, fallback, allowed):
 @app.errorhandler(413)
 def _too_large(_e):
     if _wants_json():
-        return jsonify({"success": False, "message": "File is too large. Maximum allowed size is 600 MB."}), 413
+        return jsonify({"success": False, "message": "The upload is too large."}), 413
     return redirect(url_for("index"))
+
+
+@app.errorhandler(UserStoreError)
+def _accounts_unavailable(exc):
+    """Refuse everyone instead of treating a damaged file as an empty one."""
+    _terminal_logger.error("%s", exc)
+    return jsonify({"success": False, "message": "Accounts are unavailable. Ask the administrator."}), 503
 
 
 if __name__ == "__main__":

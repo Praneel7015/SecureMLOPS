@@ -90,6 +90,7 @@ def test_training_start_endpoint(client, monkeypatch):
             "class_names": ["cat"],
             "image_count": 1,
             "source_name": "dataset.zip",
+            "owner": "person1",
         },
     )
     dataset_dir = Path(dataset["dataset_dir"])

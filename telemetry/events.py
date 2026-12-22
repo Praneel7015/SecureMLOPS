@@ -87,6 +87,9 @@ class EventType:
     VALIDATION_UNSUPPORTED_FILE = "validation.unsupported_file"
     VALIDATION_IMAGE_FAILED = "validation.image_failed"
 
+    # Access
+    LOGIN_THROTTLED = "access.login_throttled"
+
     # System
     SYSTEM_BACKEND_FAILURE = "system.backend_failure"
     SYSTEM_TELEMETRY_FAILURE = "system.telemetry_failure"

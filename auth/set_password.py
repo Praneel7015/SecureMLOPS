@@ -3,7 +3,7 @@
 import getpass
 import sys
 
-from auth.auth_service import set_password
+from auth.auth_service import UserStoreError, set_password
 
 
 def main():
@@ -12,7 +12,10 @@ def main():
     password = getpass.getpass("New password: ")
     if password != getpass.getpass("Repeat password: "):
         sys.exit("The passwords differ.")
-    saved, message = set_password(sys.argv[1], password)
+    try:
+        saved, message = set_password(sys.argv[1], password)
+    except UserStoreError as exc:
+        sys.exit(str(exc))
     if not saved:
         sys.exit(message)
     print("Password saved.")

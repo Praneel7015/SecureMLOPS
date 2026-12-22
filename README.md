@@ -415,7 +415,9 @@ This means the app is not only checking whether key code files changed, but also
 
 ## Notes
 
-- Uploaded files are stored in the `uploads/` directory.
+- Uploaded files are stored in the `uploads/` directory. Analysed images go into a folder
+  per user, and only that user can open them while logged in. Images saved directly in
+  `uploads/` by older versions are no longer served.
 - Sample images come from the `images/` directory.
 - Security logs are written to `logs/security.log`.
 - If the integrity check fails, the system blocks the request before inference proceeds.

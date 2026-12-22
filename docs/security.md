@@ -54,6 +54,7 @@ missing weight file blocks analysis.
 
 - A real Google sign-in. The tests use a stand-in for Google.
 - A real PostgreSQL server, a proxy or HTTPS.
-- The private detector weights, and analysis on a GPU.
+- Analysis on a GPU. CI has no private detector weights. Their tests passed on a CPU
+  with the original files on 2026-12-22.
 - Windows.
 - Load and denial of service. Only the single limits above are tested.

@@ -2,7 +2,7 @@
 # from torchvision.utils import save_image
 
 # noise = torch.rand(3, 224, 224)
-# save_image(noise, "images/noise.jpg") -- randome noise
+# save_image(noise, "images/noise.jpg") -- random noise
 
 import torch
 from torchvision import transforms

@@ -5,8 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from Detection.poisoning import evaluate_poisoning_batch
 from telemetry.events import EventSeverity, EventSource, EventType, emit_event
+from training.label_check import find_label_suspects
 
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
@@ -30,11 +33,10 @@ def collect_dataset_image_paths(dataset_root: Path) -> list[tuple[str, Path]]:
 
 def _load_training_security(config: dict[str, Any]) -> dict[str, Any]:
     defaults = {
-        "sample_threshold": float(config.get("threshold", 0.67)),
+        "sample_threshold": float(config.get("threshold", 0.8602)),
         "warning_threshold": 0.5,
         "dataset_high_risk_ratio": 0.08,
         "dataset_medium_risk_ratio": 0.03,
-        "dataset_high_max_probability": 0.85,
         "allow_override": True,
         "default_decision": "warn_or_block",
     }
@@ -46,15 +48,14 @@ def _load_training_security(config: dict[str, Any]) -> dict[str, Any]:
 
 def _dataset_risk_level(
     flagged_ratio: float,
-    max_probability: float,
     average_probability: float,
     rules: dict[str, Any],
 ) -> str:
+    """Judge shares, never one image: a clean photo can score close to 100%."""
     high_ratio = float(rules.get("dataset_high_risk_ratio", 0.08))
     medium_ratio = float(rules.get("dataset_medium_risk_ratio", 0.03))
-    high_max = float(rules.get("dataset_high_max_probability", 0.85))
 
-    if flagged_ratio >= high_ratio or max_probability >= high_max:
+    if flagged_ratio >= high_ratio:
         return "HIGH"
     if flagged_ratio >= medium_ratio or average_probability >= 0.35:
         return "MEDIUM"
@@ -124,7 +125,7 @@ def scan_dataset_for_poisoning(
             "dataset_risk_level": "UNAVAILABLE",
             "training_decision": "allow",
             "recommendation": "No images available for poisoning scan.",
-            "detector_type": "MLP",
+            "detector_type": "Logistic regression",
         }
         emit_event(
             severity=EventSeverity.WARNING,
@@ -138,7 +139,10 @@ def scan_dataset_for_poisoning(
         return report
 
     absolute_paths = [path for _, path in image_pairs]
-    per_image = evaluate_poisoning_batch(absolute_paths, scan_mode="dataset")
+    embeddings: list[np.ndarray] = []
+    per_image = evaluate_poisoning_batch(
+        absolute_paths, scan_mode="dataset", collect_embeddings=embeddings
+    )
 
     if not per_image or not per_image[0].get("poisoning_available", False):
         status = per_image[0].get("poisoning_status") if per_image else "Scan unavailable."
@@ -153,7 +157,7 @@ def scan_dataset_for_poisoning(
             "dataset_risk_level": "UNAVAILABLE",
             "training_decision": "warn",
             "recommendation": status,
-            "detector_type": per_image[0].get("poisoning_detector") if per_image else "MLP",
+            "detector_type": per_image[0].get("poisoning_detector") if per_image else "Logistic regression",
             "scan_message": status,
         }
         emit_event(
@@ -171,12 +175,12 @@ def scan_dataset_for_poisoning(
 
     config = _load_config() or {}
     rules = _load_training_security(config)
-    sample_threshold = float(rules.get("sample_threshold", config.get("threshold", 0.67)))
+    sample_threshold = float(rules.get("sample_threshold", config.get("threshold", 0.8602)))
 
     flagged_samples: list[dict[str, Any]] = []
     probabilities: list[float] = []
 
-    for (relative_path, abs_path), result in zip(image_pairs, per_image):
+    for (relative_path, abs_path), result in zip(image_pairs, per_image, strict=True):
         probability = float(result.get("poisoning_probability") or 0.0)
         probabilities.append(probability)
         class_name = relative_path.split("/", 1)[0] if "/" in relative_path else "unknown"
@@ -200,12 +204,39 @@ def scan_dataset_for_poisoning(
 
     dataset_risk_level = _dataset_risk_level(
         flagged_ratio,
-        highest_probability,
         average_probability,
         rules,
     )
     training_decision = _training_decision(dataset_risk_level, suspicious_count, rules)
     recommendation = _recommendation(training_decision, suspicious_count, total_images)
+
+    classes = [path.split("/", 1)[0] for path, _ in image_pairs]
+    suspects, label_message = find_label_suspects(np.concatenate(embeddings), classes)
+    label_suspects = [
+        {
+            "relative_path": image_pairs[item["index"]][0],
+            "filename": image_pairs[item["index"]][1].name,
+            "class_name": classes[item["index"]],
+            "suggested_class": item["suggested_class"],
+            "neighbor_agreement": item["neighbor_agreement"],
+            "preview_url": (
+                f"/api/training/datasets/{dataset_id}/images/"
+                f"{image_pairs[item['index']][0]}"
+            ),
+        }
+        for item in suspects or []
+    ]
+    label_suspects.sort(key=lambda item: item["neighbor_agreement"], reverse=True)
+    label_suspect_ratio = len(label_suspects) / total_images
+    # Only some of these are really wrong, so labels can warn but never block.
+    medium_ratio = float(rules.get("dataset_medium_risk_ratio", 0.03))
+    if label_suspect_ratio >= medium_ratio:
+        if training_decision == "allow":
+            training_decision, dataset_risk_level = "warn", "MEDIUM"
+            recommendation = "Training may proceed with caution."
+        recommendation += (
+            f" {len(label_suspects)} label(s) disagree with similar images. Review them."
+        )
 
     report = {
         "scan_status": "completed",
@@ -214,13 +245,18 @@ def scan_dataset_for_poisoning(
         "suspicious_count": suspicious_count,
         "flagged_ratio": round(flagged_ratio, 4),
         "flagged_samples": flagged_samples[:100],
+        "label_check_available": suspects is not None,
+        "label_check_message": label_message,
+        "label_suspect_count": len(label_suspects),
+        "label_suspect_ratio": round(label_suspect_ratio, 4),
+        "label_suspects": label_suspects[:100],
         "average_poison_probability": average_probability,
         "highest_poison_probability": highest_probability,
         "dataset_risk_level": dataset_risk_level,
         "training_decision": training_decision,
         "allow_override": bool(rules.get("allow_override", True)),
         "recommendation": recommendation,
-        "detector_type": config.get("detector_type", "MLP"),
+        "detector_type": config.get("detector_type", "Logistic regression"),
         "sample_threshold": sample_threshold,
         "scanned_at": None,
     }
@@ -230,6 +266,7 @@ def scan_dataset_for_poisoning(
         "source_name": source_name,
         "images_scanned": total_images,
         "suspicious_count": suspicious_count,
+        "label_suspect_count": len(label_suspects),
         "average_poison_probability": average_probability,
         "highest_poison_probability": highest_probability,
         "dataset_risk_level": dataset_risk_level,

@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+reviews:
+  profile: chill
+  poem: false
+  path_filters:
+    - "!**/package-lock.json"
+    - "!training_state/**"
+    - "!drift_baselines/**"
+  path_instructions:
+    - path: "Detection/**"
+      instructions: |
+        A missing or failing detector must read as unavailable, never as clean.
+        New model files use JSON or safetensors, never pickle or joblib.
+    - path: "training/**"
+      instructions: |
+        Report detector quality on images that were not used for training.
+        Uploaded archives are untrusted.
+    - path: "app.py"
+      instructions: |
+        Check authentication, dataset ownership and path traversal on every route.
+  tools:
+    ruff: { enabled: true }
+    actionlint: { enabled: true }
+    gitleaks: { enabled: true }
+  auto_review:
+    enabled: true
+    drafts: false

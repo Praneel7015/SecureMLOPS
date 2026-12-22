@@ -1,0 +1,5 @@
+# Stops Windows checkouts from marking every file as changed.
+* text=auto
+*.pt binary
+*.pth binary
+*.db binary

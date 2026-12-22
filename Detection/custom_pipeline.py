@@ -32,7 +32,7 @@ def process_custom_image(
             "label": class_names[index.item()],
             "confidence": prob.item(),
         }
-        for prob, index in zip(top_probs[0], top_indices[0])
+        for prob, index in zip(top_probs[0], top_indices[0], strict=True)
     ]
 
     anomaly_result = evaluate_anomaly(probs)

@@ -11,12 +11,11 @@ import Detection.poisoning as poisoning
 
 _ARTIFACTS_DIR = Path(__file__).resolve().parent.parent / "Detection" / "security_models"
 _VICTIM_PATH = _ARTIFACTS_DIR / "attacked_model_multi_attack.pth"
-_MLP_PATH = _ARTIFACTS_DIR / "detector_mlp.pkl"
-_SCALER_PATH = _ARTIFACTS_DIR / "scaler.pkl"
+_DETECTOR_PATH = _ARTIFACTS_DIR / "poisoning_detector.json"
 _CONFIG_PATH = _ARTIFACTS_DIR / "detector_config.json"
 
 requires_poisoning_artifacts = pytest.mark.skipif(
-    not all(path.is_file() for path in (_VICTIM_PATH, _MLP_PATH, _SCALER_PATH, _CONFIG_PATH)),
+    not all(path.is_file() for path in (_VICTIM_PATH, _DETECTOR_PATH, _CONFIG_PATH)),
     reason="Poisoning detector artifacts missing in Detection/security_models",
 )
 
@@ -31,10 +30,10 @@ def reset_poisoning_state() -> None:
 def test_config_loads_expected_fields() -> None:
     config = poisoning._load_config()
     assert config is not None
-    assert config["detector_type"] == "MLP"
+    assert config["detector_type"] == "Logistic regression"
     assert config["embedding_dimension_before_augmentation"] == 896
     assert config["embedding_dimension_after_augmentation"] == 899
-    assert config["threshold"] == 0.67
+    assert config["threshold"] == config["training_security"]["sample_threshold"]
 
 
 @requires_poisoning_artifacts
@@ -45,7 +44,7 @@ def test_victim_model_loads() -> None:
 
 
 @requires_poisoning_artifacts
-def test_mlp_and_scaler_load() -> None:
+def test_detector_and_scaler_load() -> None:
     detector = poisoning._load_mlp_detector()
     scaler = poisoning._load_scaler()
     assert detector is not None
@@ -188,3 +187,27 @@ def test_result_shape_is_frontend_ready() -> None:
         "runtime_poison_available",
     }
     assert expected_keys.issubset(suspicion.keys())
+
+
+@requires_poisoning_artifacts
+@pytest.mark.parametrize("content", ["{", "{}", '{"mean": [0], "scale": [0], "weights": [1], "bias": 0}'])
+def test_damaged_detector_is_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str) -> None:
+    (tmp_path / "poisoning_detector.json").write_text(content)
+    monkeypatch.setattr(poisoning, "_MODELS_DIR", tmp_path)
+    assert poisoning._load_mlp_detector() is None
+    assert poisoning._load_scaler() is None
+
+
+@requires_poisoning_artifacts
+def test_red_square_trigger_scores_higher_than_clean() -> None:
+    noise = np.random.default_rng(0).integers(90, 160, (32, 32, 3), dtype=np.uint8)
+    clean = Image.fromarray(noise)
+    poisoned = clean.copy()
+    poisoned.paste((255, 0, 0), (24, 24, 32, 32))
+    config = poisoning._load_config()
+    tensors = []
+    for image in (clean, poisoned):
+        resized = image.resize((config["input_size"],) * 2)
+        tensors.append(torch.from_numpy(np.asarray(resized).copy()).permute(2, 0, 1) / 255)
+    before, after = poisoning.evaluate_poisoning_batch(tensors, scan_mode="dataset")
+    assert after["poisoning_probability"] > before["poisoning_probability"]

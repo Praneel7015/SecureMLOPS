@@ -3,7 +3,6 @@ import zipfile
 from pathlib import Path
 import sys
 
-import pytest
 from PIL import Image
 
 import torch
@@ -39,7 +38,7 @@ def _zip_folder(root: Path, zip_path: Path) -> None:
 
 def test_validate_dataset_zip_success(tmp_path: Path):
     payload_root = tmp_path / "payload"
-    dataset_root = _build_dataset(payload_root)
+    _build_dataset(payload_root)
     zip_path = tmp_path / "dataset.zip"
     _zip_folder(payload_root, zip_path)
 

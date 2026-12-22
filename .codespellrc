@@ -1,0 +1,2 @@
+[codespell]
+skip = .git,*.lock,package-lock.json,node_modules,dist,*.json,*.svg,*.db

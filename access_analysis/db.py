@@ -254,7 +254,7 @@ def fetch_recent_logs(user_id: str, limit: int) -> list[dict]:
             rows = cur.fetchall()
             colnames = [desc[0] for desc in cur.description]
 
-        return [dict(zip(colnames, row)) for row in rows]
+        return [dict(zip(colnames, row, strict=True)) for row in rows]
     except Exception as exc:
         logger.error("fetch_recent_logs failed user=%s: %s", user_id, exc)
         return []

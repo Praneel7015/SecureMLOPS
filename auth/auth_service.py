@@ -11,7 +11,6 @@ username for pre-existing ones) and carry:
 
 import json
 import threading
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 

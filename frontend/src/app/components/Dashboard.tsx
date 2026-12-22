@@ -25,6 +25,7 @@ import { DashboardOverview } from './DashboardOverview';
 import { SecurityLogsPanel } from './SecurityLogsPanel';
 import { DatasetSecurityReportCard } from './training/DatasetSecurityReport';
 import { FlaggedSamplesGrid } from './training/FlaggedSamplesGrid';
+import { LabelSuspects } from './training/LabelSuspects';
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from './ui/chart';
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Scatter, ScatterChart, XAxis, YAxis } from 'recharts';
 
@@ -1418,6 +1419,10 @@ export function Dashboard({
                   isLoading={isDatasetUploading}
                 />
               </div>
+
+              {activeSecurityReport && !isDatasetUploading && (
+                <LabelSuspects report={activeSecurityReport} />
+              )}
 
               <div className="bg-card rounded-lg border border-border p-6 space-y-4">
                 <div className="flex items-center gap-3">

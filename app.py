@@ -1,4 +1,3 @@
-import json
 import logging
 import os
 import shutil
@@ -1579,4 +1578,5 @@ if __name__ == "__main__":
     _startup_banner(HOST, PORT)
     # Suppress werkzeug's own request logger to avoid duplicate lines
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
-    app.run(host=HOST, port=PORT, debug=True)
+    # The debugger can run code from the browser, so it is opt-in.
+    app.run(host=HOST, port=PORT, debug=os.environ.get("FLASK_DEBUG") == "1")

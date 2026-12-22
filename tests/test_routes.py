@@ -1,8 +1,4 @@
-"""
-Test suite for SecureMLOps routes.
-Run with: python -m pytest tests/test_routes.py -v
-Or: python tests/test_routes.py
-"""
+"""Basic checks of the page and API routes."""
 
 import sys
 from pathlib import Path
@@ -12,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import pytest
 from app import app
+from tests.conftest import PASSWORD
 
 
 @pytest.fixture
@@ -38,12 +35,13 @@ class TestIndexRoute:
 
 
 class TestLoginRoute:
-    def test_login_valid_credentials_redirects(self, client):
-        response = client.post("/login", data={
-            "username": "person1",
-            "password": "password123"
-        }, follow_redirects=False)
-        assert response.status_code in [200, 302]
+    def test_login_starts_a_session(self, client):
+        client.post("/login", data={"username": "person1", "password": PASSWORD})
+        assert client.get("/api/bootstrap").get_json()["username"] == "person1"
+
+    def test_wrong_password_starts_no_session(self, client):
+        client.post("/login", data={"username": "person1", "password": "a-wrong-password"})
+        assert client.get("/api/bootstrap").get_json()["authenticated"] is False
 
 
 class TestLogoutRoute:
@@ -98,47 +96,3 @@ class TestRouteIntegrity:
         expected_routes = ["/", "/login", "/logout", "/settings", "/analyze"]
         for route in expected_routes:
             assert route in rules, f"Route {route} not found"
-
-
-def run_tests():
-    """Standalone test runner."""
-    print("=" * 60)
-    print("SecureMLOps Route Tests")
-    print("=" * 60)
-    
-    app.config["TESTING"] = True
-    app.config["WTF_CSRF_ENABLED"] = False
-    
-    passed = failed = 0
-    
-    with app.test_client() as client:
-        tests = [
-            ("GET / (index)", lambda: client.get("/")),
-            ("POST /login", lambda: client.post("/login", data={"username": "person1", "password": "password123"}, follow_redirects=False)),
-            ("POST /logout", lambda: client.post("/logout", follow_redirects=False)),
-            ("GET /settings (no login)", lambda: client.get("/settings", follow_redirects=False)),
-            ("GET /settings (logged in)", lambda: (lambda c: (c.session_transaction().__setitem__("user", "person1"), c.get("/settings"))[1])(client)),
-            ("POST /analyze (no login)", lambda: client.post("/analyze", follow_redirects=False)),
-            ("GET /static/style.css", lambda: client.get("/static/style.css")),
-        ]
-        
-        for name, test_fn in tests:
-            print(f"\n[{passed+failed+1}] {name}...")
-            try:
-                response = test_fn()
-                assert response.status_code in [200, 302], f"Got {response.status_code}"
-                print("    ✓ PASSED")
-                passed += 1
-            except Exception as e:
-                print(f"    ✗ FAILED: {e}")
-                failed += 1
-    
-    print("\n" + "=" * 60)
-    print(f"RESULTS: {passed} passed, {failed} failed")
-    print("=" * 60)
-    return failed == 0
-
-
-if __name__ == "__main__":
-    success = run_tests()
-    sys.exit(0 if success else 1)

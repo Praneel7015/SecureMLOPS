@@ -13,6 +13,13 @@ import {
   SupportedModel,
 } from './api';
 
+const AUTH_ERRORS: Record<string, string> = {
+  email_in_use:
+    'This email already has a password account. Sign in with that password, or ask the administrator to reset it.',
+  google_not_configured: 'Google sign-in is not set up on this server.',
+  google_failed: 'Google sign-in failed. Try again.',
+};
+
 type View = 'loading' | 'landing' | 'login' | 'signup' | 'dashboard' | 'settings';
 
 export default function App() {
@@ -23,12 +30,19 @@ export default function App() {
   const [maxDatasetUploadMb, setMaxDatasetUploadMb] = useState(600);
   const [maxModelUploadMb, setMaxModelUploadMb] = useState(200);
   const [appError, setAppError] = useState<string>('');
+  const [authError, setAuthError] = useState<string>('');
 
   useEffect(() => {
     const theme = localStorage.getItem('sml-theme') || 'light';
     document.documentElement.setAttribute('data-theme', theme);
     if (theme === 'dark') {
       document.documentElement.classList.add('dark');
+    }
+
+    const authErrorCode = new URLSearchParams(window.location.search).get('auth_error');
+    if (authErrorCode) {
+      setAuthError(AUTH_ERRORS[authErrorCode] || AUTH_ERRORS.google_failed);
+      window.history.replaceState(null, '', window.location.pathname);
     }
 
     void loadBootstrap();
@@ -109,6 +123,12 @@ export default function App() {
       {appError && (
         <div className="mx-4 mt-4 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-destructive">
           {appError}
+        </div>
+      )}
+
+      {authError && !username && (
+        <div role="alert" className="mx-4 mt-4 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-destructive">
+          {authError}
         </div>
       )}
 

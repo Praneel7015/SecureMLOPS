@@ -8,13 +8,31 @@ from telemetry.events import emit_inference_event
 logger = logging.getLogger("secureml.security")
 
 
+class LineFormatter(logging.Formatter):
+    """Start every record on its own line, and mark all lines that continue one.
+
+    Without the mark, a line break in a user name could imitate another record.
+    """
+
+    def format(self, record):
+        text = super().format(record)
+        # JSON records carry their own time, and clear.py reads them back.
+        if not text.startswith("{"):
+            text = f"{self.formatTime(record)} {record.levelname} {text}"
+        return "\n| ".join(text.splitlines())
+
+
+def one_line(value):
+    """Remove line breaks from user text before it is logged."""
+    text = str(value).replace("\r", " ").replace("\n", " ")
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
 def configure_logging(log_path):
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(
-        filename=log_path,
-        level=logging.INFO,
-        format="%(message)s",
-    )
+    handler = logging.FileHandler(log_path, encoding="utf-8")
+    handler.setFormatter(LineFormatter())
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
 
 
 def log_security_event(username, result):

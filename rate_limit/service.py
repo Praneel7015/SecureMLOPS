@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -140,3 +142,33 @@ class RateLimiter:
             ))
         except Exception:
             pass
+
+
+class AttemptLimiter:
+    """Allow a number of attempts per key in a sliding window."""
+
+    def __init__(self, limit, window_seconds):
+        self.limit = limit
+        self.window = window_seconds
+        self.attempts = {}
+        self.lock = threading.Lock()
+
+    def allow(self, key):
+        """Count an attempt before it is checked, so parallel guesses count too."""
+        now = time.monotonic()
+        with self.lock:
+            # Drop keys without a recent attempt, or made-up names fill the memory.
+            self.attempts = {k: v for k, v in self.attempts.items() if now - v[-1] < self.window}
+            recent = [t for t in self.attempts.get(key, []) if now - t < self.window]
+            if len(recent) >= self.limit:
+                return False
+            self.attempts[key] = [*recent, now]
+            return True
+
+    def used_up(self, key):
+        with self.lock:
+            return len(self.attempts.get(key, [])) >= self.limit
+
+    def reset(self, key):
+        with self.lock:
+            self.attempts.pop(key, None)

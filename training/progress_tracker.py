@@ -6,17 +6,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from training.config import JOB_REGISTRY_PATH, ensure_training_dirs
+from utils.json_file import load_json
 
 _lock = threading.Lock()
-
-
-def _load_jobs() -> dict:
-    if not JOB_REGISTRY_PATH.exists():
-        return {"jobs": {}}
-    try:
-        return json.loads(JOB_REGISTRY_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return {"jobs": {}}
 
 
 def _write_jobs(payload: dict) -> None:
@@ -32,7 +24,7 @@ def _now_iso() -> str:
 def list_jobs(owner: str | None = None) -> list[dict[str, Any]]:
     ensure_training_dirs()
     with _lock:
-        payload = _load_jobs()
+        payload = load_json(JOB_REGISTRY_PATH)
     jobs = payload.get("jobs", {})
     values = jobs.values()
     if owner:
@@ -43,7 +35,7 @@ def list_jobs(owner: str | None = None) -> list[dict[str, Any]]:
 def get_job(job_id: str) -> dict[str, Any] | None:
     ensure_training_dirs()
     with _lock:
-        payload = _load_jobs()
+        payload = load_json(JOB_REGISTRY_PATH)
     return payload.get("jobs", {}).get(job_id)
 
 
@@ -79,7 +71,7 @@ def init_job(job_id: str, dataset_id: str, config: dict[str, Any], owner: str | 
     }
 
     with _lock:
-        payload = _load_jobs()
+        payload = load_json(JOB_REGISTRY_PATH)
         payload.setdefault("jobs", {})[job_id] = job
         _write_jobs(payload)
 
@@ -89,7 +81,7 @@ def init_job(job_id: str, dataset_id: str, config: dict[str, Any], owner: str | 
 def update_job(job_id: str, **updates: Any) -> dict[str, Any] | None:
     ensure_training_dirs()
     with _lock:
-        payload = _load_jobs()
+        payload = load_json(JOB_REGISTRY_PATH)
         job = payload.get("jobs", {}).get(job_id)
         if not job:
             return None
@@ -103,7 +95,7 @@ def update_job(job_id: str, **updates: Any) -> dict[str, Any] | None:
 def append_log(job_id: str, message: str) -> dict[str, Any] | None:
     ensure_training_dirs()
     with _lock:
-        payload = _load_jobs()
+        payload = load_json(JOB_REGISTRY_PATH)
         job = payload.get("jobs", {}).get(job_id)
         if not job:
             return None
@@ -119,7 +111,7 @@ def append_log(job_id: str, message: str) -> dict[str, Any] | None:
 def append_metrics(job_id: str, metrics_payload: dict[str, Any]) -> dict[str, Any] | None:
     ensure_training_dirs()
     with _lock:
-        payload = _load_jobs()
+        payload = load_json(JOB_REGISTRY_PATH)
         job = payload.get("jobs", {}).get(job_id)
         if not job:
             return None
@@ -140,7 +132,7 @@ def reconcile_incomplete_jobs() -> None:
     """Mark queued/running jobs as failed after a server restart."""
     ensure_training_dirs()
     with _lock:
-        payload = _load_jobs()
+        payload = load_json(JOB_REGISTRY_PATH)
         jobs = payload.get("jobs", {})
         for job in jobs.values():
             if job.get("status") in {"queued", "running"}:

@@ -33,8 +33,8 @@ def _load_json(path: Path, root_key: str | None = None) -> dict:
         return {root_key: {}} if root_key else {}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        payload = {}
+    except ValueError:
+        raise SystemExit(f"{path} is damaged. Repair or remove it first.") from None
     if root_key and root_key not in payload:
         payload[root_key] = {}
     return payload

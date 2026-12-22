@@ -11,17 +11,9 @@ from training.config import (
     MODEL_REGISTRY_PATH,
     ensure_training_dirs,
 )
+from utils.json_file import load_json
 
 _registry_lock = threading.Lock()
-
-
-def _load_json(path: Path) -> dict:
-    if not path.exists():
-        return {}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -33,7 +25,7 @@ def _write_json(path: Path, payload: dict) -> None:
 def list_datasets(owner: str | None = None) -> list[dict[str, Any]]:
     ensure_training_dirs()
     with _registry_lock:
-        payload = _load_json(DATASET_REGISTRY_PATH)
+        payload = load_json(DATASET_REGISTRY_PATH)
     datasets = payload.get("datasets", {})
     values = datasets.values()
     if owner:
@@ -44,7 +36,7 @@ def list_datasets(owner: str | None = None) -> list[dict[str, Any]]:
 def get_dataset(dataset_id: str) -> dict[str, Any] | None:
     ensure_training_dirs()
     with _registry_lock:
-        payload = _load_json(DATASET_REGISTRY_PATH)
+        payload = load_json(DATASET_REGISTRY_PATH)
     return payload.get("datasets", {}).get(dataset_id)
 
 
@@ -54,7 +46,7 @@ def save_dataset_metadata(dataset_id: str, metadata: dict[str, Any]) -> dict[str
     record = {**metadata, "dataset_id": dataset_id, "created_at": metadata.get("created_at", now)}
 
     with _registry_lock:
-        payload = _load_json(DATASET_REGISTRY_PATH)
+        payload = load_json(DATASET_REGISTRY_PATH)
         payload.setdefault("datasets", {})[dataset_id] = record
         _write_json(DATASET_REGISTRY_PATH, payload)
 
@@ -64,7 +56,7 @@ def save_dataset_metadata(dataset_id: str, metadata: dict[str, Any]) -> dict[str
 def list_models(owner: str | None = None) -> list[dict[str, Any]]:
     ensure_training_dirs()
     with _registry_lock:
-        payload = _load_json(MODEL_REGISTRY_PATH)
+        payload = load_json(MODEL_REGISTRY_PATH)
     models = payload.get("models", {})
     values = models.values()
     if owner:
@@ -75,7 +67,7 @@ def list_models(owner: str | None = None) -> list[dict[str, Any]]:
 def get_model(model_id: str) -> dict[str, Any] | None:
     ensure_training_dirs()
     with _registry_lock:
-        payload = _load_json(MODEL_REGISTRY_PATH)
+        payload = load_json(MODEL_REGISTRY_PATH)
     return payload.get("models", {}).get(model_id)
 
 
@@ -85,7 +77,7 @@ def save_model_metadata(model_id: str, metadata: dict[str, Any]) -> dict[str, An
     record = {**metadata, "model_id": model_id, "created_at": metadata.get("created_at", now)}
 
     with _registry_lock:
-        payload = _load_json(MODEL_REGISTRY_PATH)
+        payload = load_json(MODEL_REGISTRY_PATH)
         payload.setdefault("models", {})[model_id] = record
         _write_json(MODEL_REGISTRY_PATH, payload)
 

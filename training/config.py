@@ -17,7 +17,13 @@ DRIFT_EVENTS_PATH = TRAINING_STATE_DIR / "drift_events.json"
 MAX_DATASET_UPLOAD_BYTES = 600 * 1024 * 1024
 MAX_MODEL_UPLOAD_BYTES = 200 * 1024 * 1024
 MAX_IMAGE_COUNT = 20000
+# Images barely compress, so a real dataset grows little when it is unpacked.
+MAX_DATASET_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024
 MAX_IMAGE_SIDE = 4096
+# One analysed image. Phones reach 50 megapixels.
+MAX_IMAGE_PIXELS = 64_000_000
+MAX_CHECKPOINT_IMAGE_SIZE = 1024
+MAX_CHECKPOINT_CLASSES = 20000
 MAX_EPOCHS = 50
 MAX_BATCH_SIZE = 256
 MIN_BATCH_SIZE = 1
@@ -30,6 +36,8 @@ MAX_CONCURRENT_TRAINING = 1
 MAX_QUEUED_JOBS = 3
 
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+# Pillow reads the content, not the name, so limit the decoders as well.
+ALLOWED_IMAGE_FORMATS = ("JPEG", "PNG")
 
 SUPPORTED_MODELS = {
     "resnet18": {"label": "ResNet18", "image_size": 224},

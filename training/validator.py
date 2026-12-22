@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -11,11 +12,18 @@ import torch
 
 from training.config import (
     ALLOWED_IMAGE_EXTENSIONS,
+    ALLOWED_IMAGE_FORMATS,
+    MAX_CHECKPOINT_CLASSES,
+    MAX_CHECKPOINT_IMAGE_SIZE,
+    MAX_DATASET_EXTRACTED_BYTES,
     MAX_DATASET_UPLOAD_BYTES,
     MAX_IMAGE_COUNT,
     MAX_IMAGE_SIDE,
+    MAX_MODEL_UPLOAD_BYTES,
     SUPPORTED_MODELS,
 )
+
+logger = logging.getLogger("secureml.training")
 
 
 @dataclass
@@ -29,44 +37,47 @@ class DatasetValidationResult:
     issues: list[str] | None = None
 
 
-class ValidationError(Exception):
-    pass
-
-
-def _safe_zip_members(zip_file: zipfile.ZipFile, target_dir: Path) -> list[zipfile.ZipInfo]:
-    members = []
+def _zip_problem(zip_file: zipfile.ZipFile, target_dir: Path) -> str | None:
+    """Check paths and sizes before anything is unpacked."""
+    root = target_dir.resolve()
     for member in zip_file.infolist():
-        if member.is_dir():
-            members.append(member)
-            continue
         entry_path = PurePosixPath(member.filename)
         if entry_path.is_absolute() or ".." in entry_path.parts:
-            raise ValidationError("ZIP contains unsafe paths.")
+            return "ZIP contains unsafe paths."
         resolved = (target_dir / entry_path.as_posix()).resolve()
-        if target_dir.resolve() not in resolved.parents and resolved != target_dir.resolve():
-            raise ValidationError("ZIP path traversal attempt detected.")
-        members.append(member)
-    return members
+        if root not in resolved.parents and resolved != root:
+            return "ZIP path traversal attempt detected."
+    members = _dataset_members(zip_file)
+    if sum(member.file_size for member in members) > MAX_DATASET_EXTRACTED_BYTES:
+        return "Dataset is too large when unpacked."
+    # Folders and classes.json count too, so leave some room.
+    if len(members) > 2 * MAX_IMAGE_COUNT:
+        return "Dataset exceeds maximum image count."
+    return None
 
 
-def _validate_classes_json(classes_path: Path, folder_classes: list[str]) -> list[str]:
+def _dataset_members(zip_file: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    """Other files, such as those that macOS adds, are never unpacked."""
+    return [m for m in zip_file.infolist() if m.filename.startswith("dataset/")]
+
+
+def _read_classes(classes_path: Path, folder_classes: list[str]) -> tuple[list[str], str | None]:
+    """Return the class names, or an empty list and the problem."""
     try:
         data = json.loads(classes_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise ValidationError(f"classes.json is malformed: {exc}") from exc
+    except (OSError, ValueError, RecursionError):
+        return [], "classes.json is malformed."
 
-    classes = data.get("classes")
+    classes = data.get("classes") if isinstance(data, dict) else None
     if not isinstance(classes, list) or not all(isinstance(c, str) and c.strip() for c in classes):
-        raise ValidationError("classes.json must contain a non-empty 'classes' list of strings.")
+        return [], "classes.json must contain a non-empty 'classes' list of strings."
 
     normalized = [c.strip() for c in classes]
     if len(normalized) != len(set(normalized)):
-        raise ValidationError("classes.json contains duplicate class names.")
-
+        return [], "classes.json contains duplicate class names."
     if sorted(normalized) != sorted(folder_classes):
-        raise ValidationError("classes.json does not match dataset folder names.")
-
-    return normalized
+        return [], "classes.json does not match dataset folder names."
+    return normalized, None
 
 
 def validate_dataset_zip(zip_path: Path, extract_dir: Path) -> DatasetValidationResult:
@@ -80,11 +91,13 @@ def validate_dataset_zip(zip_path: Path, extract_dir: Path) -> DatasetValidation
 
     try:
         with zipfile.ZipFile(zip_path, "r") as zip_file:
-            members = _safe_zip_members(zip_file, extract_dir)
-            zip_file.extractall(extract_dir, members)
-    except ValidationError as exc:
-        return DatasetValidationResult(ok=False, message=str(exc))
-    except zipfile.BadZipFile:
+            problem = _zip_problem(zip_file, extract_dir)
+            if problem:
+                return DatasetValidationResult(ok=False, message=problem)
+            zip_file.extractall(extract_dir, _dataset_members(zip_file))
+    except Exception:
+        # Encrypted, damaged and oddly named entries all raise different errors.
+        logger.exception("Could not unpack a dataset")
         return DatasetValidationResult(ok=False, message="Uploaded ZIP is corrupted or invalid.")
 
     dataset_root = extract_dir / "dataset"
@@ -113,16 +126,16 @@ def validate_dataset_zip(zip_path: Path, extract_dir: Path) -> DatasetValidation
             if file_path.suffix.lower() not in ALLOWED_IMAGE_EXTENSIONS:
                 return DatasetValidationResult(ok=False, message=f"Unsupported file type in '{class_dir.name}'.")
             try:
-                with Image.open(file_path) as img:
+                with Image.open(file_path, formats=ALLOWED_IMAGE_FORMATS) as img:
                     img.verify()
-                with Image.open(file_path) as img:
+                with Image.open(file_path, formats=ALLOWED_IMAGE_FORMATS) as img:
                     if max(img.size) > MAX_IMAGE_SIDE:
                         return DatasetValidationResult(
                             ok=False,
                             message=f"Image '{file_path.name}' exceeds max resolution {MAX_IMAGE_SIDE}px.",
                         )
             except Exception:
-                return DatasetValidationResult(ok=False, message=f"Corrupt image detected: {file_path.name}.")
+                return DatasetValidationResult(ok=False, message=f"Corrupt or not a JPG or PNG image: {file_path.name}.")
             image_count += 1
 
     if image_count == 0:
@@ -137,10 +150,9 @@ def validate_dataset_zip(zip_path: Path, extract_dir: Path) -> DatasetValidation
         if len(rel.parts) > 2:
             return DatasetValidationResult(ok=False, message="Nested folder structures are not supported.")
 
-    try:
-        validated_classes = _validate_classes_json(classes_path, class_names)
-    except ValidationError as exc:
-        return DatasetValidationResult(ok=False, message=str(exc))
+    validated_classes, problem = _read_classes(classes_path, class_names)
+    if problem:
+        return DatasetValidationResult(ok=False, message=problem)
 
     return DatasetValidationResult(
         ok=True,
@@ -154,21 +166,27 @@ def validate_dataset_zip(zip_path: Path, extract_dir: Path) -> DatasetValidation
 
 
 def validate_training_config(config: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
-    cleaned = {
-        "epochs": int(config.get("epochs", 5)),
-        "batch_size": int(config.get("batch_size", 16)),
-        "learning_rate": float(config.get("learning_rate", 0.001)),
-        "freeze_backbone": bool(config.get("freeze_backbone", False)),
-        "model_type": str(config.get("model_type", "efficientnet-b0")).strip().lower(),
-        "seed": int(config.get("seed", 42)),
-    }
+    try:
+        cleaned = {
+            "epochs": int(config.get("epochs", 5)),
+            "batch_size": int(config.get("batch_size", 16)),
+            "learning_rate": float(config.get("learning_rate", 0.001)),
+            "freeze_backbone": bool(config.get("freeze_backbone", False)),
+            "model_type": str(config.get("model_type", "efficientnet-b0")).strip().lower(),
+            "seed": int(config.get("seed", 42)),
+        }
+    except (TypeError, ValueError, OverflowError):
+        return False, "Training settings must be numbers.", {}
 
     if cleaned["epochs"] < 1 or cleaned["epochs"] > 50:
         return False, "Epoch count out of bounds.", cleaned
     if cleaned["batch_size"] < 1 or cleaned["batch_size"] > 256:
         return False, "Batch size out of bounds.", cleaned
-    if cleaned["learning_rate"] < 1e-6 or cleaned["learning_rate"] > 1e-1:
+    # Written this way round, the test also refuses NaN.
+    if not 1e-6 <= cleaned["learning_rate"] <= 1e-1:
         return False, "Learning rate out of bounds.", cleaned
+    if not 0 <= cleaned["seed"] < 2**63:
+        return False, "Seed out of bounds.", cleaned
 
     if cleaned["model_type"] not in SUPPORTED_MODELS:
         return False, "Unsupported model type.", cleaned
@@ -205,9 +223,11 @@ def validate_checkpoint_structure(checkpoint: dict[str, Any]) -> tuple[bool, str
     num_classes = checkpoint.get("num_classes")
     if not isinstance(num_classes, int) or num_classes != len(class_names):
         return False, "Checkpoint num_classes does not match class_names length."
+    if num_classes > MAX_CHECKPOINT_CLASSES:
+        return False, "Checkpoint has too many classes."
 
     image_size = checkpoint.get("image_size")
-    if not isinstance(image_size, int) or image_size <= 0:
+    if not isinstance(image_size, int) or not 0 < image_size <= MAX_CHECKPOINT_IMAGE_SIZE:
         return False, "Checkpoint image_size is invalid."
 
     return True, "Checkpoint is valid."
@@ -215,16 +235,19 @@ def validate_checkpoint_structure(checkpoint: dict[str, Any]) -> tuple[bool, str
 
 def safe_load_checkpoint(file_path: Path, device: torch.device) -> tuple[bool, str, dict[str, Any] | None]:
     """
-    Load a checkpoint using the safest available torch.load mode.
+    Load a checkpoint without running code from it.
     Returns (ok, message, checkpoint_dict).
     """
     try:
-        try:
-            checkpoint = torch.load(file_path, map_location=device, weights_only=True)
-        except TypeError:
-            return False, "Safe checkpoint loading is not supported in this environment.", None
-    except Exception as exc:
-        return False, f"Failed to load checkpoint: {exc}", None
+        # torch.save does not compress, so only a crafted file grows when it is read.
+        if zipfile.is_zipfile(file_path):
+            with zipfile.ZipFile(file_path) as archive:
+                if sum(entry.file_size for entry in archive.infolist()) > MAX_MODEL_UPLOAD_BYTES:
+                    return False, "Failed to load checkpoint: it is too large when unpacked.", None
+        checkpoint = torch.load(file_path, map_location=device, weights_only=True)
+    except Exception:
+        logger.exception("Could not load a checkpoint")
+        return False, "Failed to load checkpoint: the file is damaged or not a plain PyTorch checkpoint.", None
 
     ok, message = validate_checkpoint_structure(checkpoint)
     if not ok:

@@ -3,7 +3,23 @@ from pathlib import Path
 
 from PIL import Image
 
-ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+from training.config import (
+    ALLOWED_IMAGE_EXTENSIONS as ALLOWED_EXTENSIONS,
+    ALLOWED_IMAGE_FORMATS,
+    MAX_IMAGE_PIXELS,
+)
+
+
+def _image_problem(file_bytes):
+    """Read the header only, so a huge picture is refused before it is decoded."""
+    try:
+        image = Image.open(BytesIO(file_bytes), formats=ALLOWED_IMAGE_FORMATS)
+        if image.width * image.height > MAX_IMAGE_PIXELS:
+            return "has too many pixels"
+        image.verify()
+    except Exception:
+        return "is corrupted or unreadable"
+    return None
 
 
 def validate_image_upload(uploaded_file, max_bytes):
@@ -23,11 +39,9 @@ def validate_image_upload(uploaded_file, max_bytes):
     if len(file_bytes) > max_bytes:
         return False, "File exceeds the maximum size of 5 MB."
 
-    try:
-        image = Image.open(BytesIO(file_bytes))
-        image.verify()
-    except Exception:
-        return False, "Uploaded image is corrupted or unreadable."
+    problem = _image_problem(file_bytes)
+    if problem:
+        return False, f"Uploaded image {problem}."
 
     return True, "Valid image."
 
@@ -48,10 +62,8 @@ def validate_image_path(image_path, max_bytes):
     if len(file_bytes) > max_bytes:
         return False, "Selected sample image exceeds the maximum size of 5 MB."
 
-    try:
-        image = Image.open(BytesIO(file_bytes))
-        image.verify()
-    except Exception:
-        return False, "Selected sample image is corrupted or unreadable."
+    problem = _image_problem(file_bytes)
+    if problem:
+        return False, f"Selected sample image {problem}."
 
     return True, "Valid image."

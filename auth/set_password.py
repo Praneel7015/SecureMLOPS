@@ -15,7 +15,7 @@ def main():
     saved, message = set_password(sys.argv[1], password)
     if not saved:
         sys.exit(message)
-    print(message)
+    print("Password saved.")
 
 
 if __name__ == "__main__":

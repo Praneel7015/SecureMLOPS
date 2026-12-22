@@ -17,5 +17,5 @@ def preprocess_image_with_size(image_file, image_size: int):
         img = Image.open(image_file).convert("RGB")
         img = build_transform(image_size)(img)
         return img.unsqueeze(0)  # add batch dimension
-    except Exception:
-        raise ValueError("Invalid image input")
+    except Exception as exc:
+        raise ValueError("Invalid image input") from exc

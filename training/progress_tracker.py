@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import threading
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from training.config import JOB_REGISTRY_PATH, ensure_training_dirs
@@ -143,7 +142,7 @@ def reconcile_incomplete_jobs() -> None:
     with _lock:
         payload = _load_jobs()
         jobs = payload.get("jobs", {})
-        for job_id, job in jobs.items():
+        for job in jobs.values():
             if job.get("status") in {"queued", "running"}:
                 job["status"] = "failed"
                 job["error"] = "Training interrupted by server restart."

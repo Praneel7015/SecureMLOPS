@@ -127,7 +127,7 @@ def run_tests():
             try:
                 response = test_fn()
                 assert response.status_code in [200, 302], f"Got {response.status_code}"
-                print(f"    ✓ PASSED")
+                print("    ✓ PASSED")
                 passed += 1
             except Exception as e:
                 print(f"    ✗ FAILED: {e}")

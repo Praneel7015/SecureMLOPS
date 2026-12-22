@@ -53,7 +53,7 @@ def _validate_classes_json(classes_path: Path, folder_classes: list[str]) -> lis
     try:
         data = json.loads(classes_path.read_text(encoding="utf-8"))
     except Exception as exc:
-        raise ValidationError(f"classes.json is malformed: {exc}")
+        raise ValidationError(f"classes.json is malformed: {exc}") from exc
 
     classes = data.get("classes")
     if not isinstance(classes, list) or not all(isinstance(c, str) and c.strip() for c in classes):

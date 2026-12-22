@@ -7,7 +7,6 @@ from typing import Any
 
 import torch
 from torch import nn
-import torch.nn.functional as F
 from torch.optim import Adam
 
 from core.runtime import get_device
@@ -98,7 +97,7 @@ def run_training_job(job_id: str, dataset_dir: str, config: dict[str, Any], owne
 
             num_classes = len(class_names)
             confusion = [[0 for _ in range(num_classes)] for _ in range(num_classes)]
-            for true_label, pred_label in zip(all_labels, all_preds):
+            for true_label, pred_label in zip(all_labels, all_preds, strict=True):
                 if 0 <= true_label < num_classes and 0 <= pred_label < num_classes:
                     confusion[true_label][pred_label] += 1
 

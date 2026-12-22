@@ -1,0 +1,9 @@
+extend-exclude = ["frontend"]
+
+[lint]
+select = ["B", "E9", "F", "S"]
+ignore = [
+  "S101", # assertions
+  "S110", "S112", # best-effort cleanup and caches
+  "S608", # telemetry queries add only fixed clauses and bind their values
+]

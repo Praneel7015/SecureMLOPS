@@ -21,7 +21,7 @@ def predict(model, input_tensor):
             "label": labels[index.item()],
             "confidence": prob.item(),
         }
-        for prob, index in zip(top_probs[0], top_indices[0])
+        for prob, index in zip(top_probs[0], top_indices[0], strict=True)
     ]
 
     return {

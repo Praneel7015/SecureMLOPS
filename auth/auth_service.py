@@ -21,6 +21,12 @@ _LOCK = threading.Lock()
 
 EMAIL_MIN = 3
 PASSWORD_MIN = 8
+# The repository once published these hashes with their passwords.
+PUBLISHED_HASHES = {
+    "scrypt:32768:8:1$g9wmHXrJQlwrvkT8$348c25f1d1b61af10ada7bd29ec57f59"
+    "6acd54aa6d1fcd36b15fda7490eb1401b496913863eb895952354fbc464ac2f2"
+    "d9e05c61fa3d0dda57b19c3ba47722bd",
+}
 
 
 # ── store helpers ─────────────────────────────────────────────────────────────
@@ -85,6 +91,13 @@ def authenticate_user(identifier, password):
     if not check_password_hash(stored, password):
         return False, "Incorrect password.", None
 
+    if stored in PUBLISHED_HASHES:
+        return (
+            False,
+            f"This password is public. Set a new one with: python -m auth.set_password {key}",
+            None,
+        )
+
     return True, "Authenticated", key
 
 
@@ -117,6 +130,32 @@ def register_user(name, email, password):
         _save(users)
 
     return True, "Account created.", email
+
+
+def set_password(key, password):
+    """Set the password of an account, or create the account."""
+    key = (key or "").strip()
+    if not key:
+        return False, "Please enter a user name."
+    if len(password or "") < PASSWORD_MIN:
+        return False, f"Password must be at least {PASSWORD_MIN} characters."
+    with _LOCK:
+        users = _load()
+        if key not in users:
+            key = _find_by_email(users, key)[0] or key
+        record = users.setdefault(
+            key,
+            {
+                "display_name": key,
+                "email": key.lower() if "@" in key else None,
+                "role": "user",
+                "google_id": None,
+                "created_at": _now(),
+            },
+        )
+        record["password_hash"] = generate_password_hash(password)
+        _save(users)
+    return True, f"Password saved for {key}."
 
 
 def upsert_google_user(google_id, email, name):

@@ -18,6 +18,7 @@ If checkpoints are missing or inference fails, we fail open.
 from __future__ import annotations
 
 import io
+import logging
 from pathlib import Path
 from typing import Any, List
 
@@ -28,6 +29,8 @@ from PIL import Image as PILImage
 import torchvision.models as models
 import torchvision.transforms.functional as TF
 from torchvision.transforms.functional import gaussian_blur
+
+logger = logging.getLogger("secureml.adversarial")
 
 # ImageNet normalization (must match detector training / Kaggle script).
 _IMAGENET_MEAN: List[float] = [0.485, 0.456, 0.406]
@@ -356,15 +359,11 @@ def _resolve_device() -> torch.device:
 
 def _torch_load_state(path: Path, device: torch.device) -> dict[str, Any] | None:
     try:
-        try:
-            state = torch.load(path, map_location=device, weights_only=True)
-        except TypeError:
-            state = torch.load(path, map_location=device)
-    except Exception:
-        try:
-            state = torch.load(path, map_location=device, weights_only=False)
-        except Exception:
-            return None
+        # Never load without weights_only: a crafted file could run code.
+        state = torch.load(path, map_location=device, weights_only=True)
+    except Exception as exc:
+        logger.warning("Refused detector weights %s: %s", path.name, type(exc).__name__)
+        return None
     return state if isinstance(state, dict) else None
 
 

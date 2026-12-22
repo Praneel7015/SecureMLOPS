@@ -187,7 +187,7 @@ def _load_config() -> dict[str, Any] | None:
         _emit_poisoning_event(
             "poisoning.detector_failure",
             "Poisoning detector config load failure",
-            str(exc),
+            type(exc).__name__,
             {"path": str(_CONFIG_PATH)},
         )
         return None
@@ -258,15 +258,11 @@ def _load_scaler() -> Any | None:
 
 def _torch_load_state(path: Path, device: torch.device) -> dict[str, Any] | None:
     try:
-        try:
-            state = torch.load(path, map_location=device, weights_only=True)
-        except TypeError:
-            state = torch.load(path, map_location=device)
-    except Exception:
-        try:
-            state = torch.load(path, map_location="cpu", weights_only=False)
-        except Exception:
-            return None
+        # Never load without weights_only: a crafted file could run code.
+        state = torch.load(path, map_location=device, weights_only=True)
+    except Exception as exc:
+        logger.warning("Refused detector weights %s: %s", path.name, type(exc).__name__)
+        return None
     return state if isinstance(state, dict) else None
 
 
@@ -316,7 +312,7 @@ def _load_victim_model(device: torch.device) -> nn.Module | None:
         _emit_poisoning_event(
             "poisoning.detector_failure",
             "Poisoning victim model load failure",
-            str(exc),
+            type(exc).__name__,
             {"artifact": victim_name},
         )
         return None
@@ -554,23 +550,25 @@ def evaluate_poisoning_batch(
                 item = _available_result(poison_prob, threshold, config, batch_size)
                 results.append(item)
     except ValueError as exc:
-        message = str(exc)
+        logger.warning("Poisoning feature mismatch: %s", exc)
+        message = "feature dimension mismatch."
         event_type = (
             "poisoning.embedding_mismatch"
-            if "Embedding dimension" in message
+            if "Embedding dimension" in str(exc)
             else "poisoning.dimension_mismatch"
         )
         _emit_poisoning_event(event_type, "Poisoning feature pipeline mismatch", message, {"model_type": model_type})
         reason = f"Poisoning detection unavailable: {message}"
         return [_unavailable_result(reason, model_type) for _ in image_sources]
     except Exception as exc:
+        logger.exception("Poisoning inference failed")
         _emit_poisoning_event(
             "poisoning.detector_failure",
             "Poisoning inference failure",
-            str(exc),
+            type(exc).__name__,
             {"model_type": model_type},
         )
-        reason = f"Poisoning detection unavailable: inference failed ({exc})."
+        reason = "Poisoning detection unavailable: inference failed."
         return [_unavailable_result(reason, model_type) for _ in image_sources]
 
     return results

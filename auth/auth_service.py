@@ -2,14 +2,17 @@
 
 Backs a simple JSON user store (auth/users.json). Supports:
   - email/password registration + login (login by email OR username/key)
-  - Google OAuth account upsert (link by google_id, then email)
+  - Google OAuth accounts, found by google_id only
 
 Records are keyed by a stable identifier (email for new accounts, legacy
 username for pre-existing ones) and carry:
-  password_hash | display_name | email | role | google_id | created_at
+  password_hash | display_name | email | role | google_id | created_at | session_token
 """
 
 import json
+import os
+import secrets
+import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,9 +20,9 @@ from pathlib import Path
 from werkzeug.security import check_password_hash, generate_password_hash
 
 USER_DB = Path(__file__).resolve().parent / "users.json"
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 
-EMAIL_MIN = 3
+EMAIL_MAX = 254
 PASSWORD_MIN = 8
 # The repository once published these hashes with their passwords.
 PUBLISHED_HASHES = {
@@ -27,25 +30,54 @@ PUBLISHED_HASHES = {
     "6acd54aa6d1fcd36b15fda7490eb1401b496913863eb895952354fbc464ac2f2"
     "d9e05c61fa3d0dda57b19c3ba47722bd",
 }
+LOGIN_FAILED = (
+    "Email or password is incorrect. If you signed up with Google, continue with Google."
+)
+# Checked when an account does not exist, so that the answer takes as long.
+_UNUSED_HASH = generate_password_hash(secrets.token_hex(16))
+
+
+class UserStoreError(RuntimeError):
+    """The account file cannot be read. Nothing may be saved over it."""
 
 
 # ── store helpers ─────────────────────────────────────────────────────────────
 
 def _load() -> dict:
-    if not USER_DB.exists():
-        return {}
-    try:
-        return json.loads(USER_DB.read_text(encoding="utf-8") or "{}")
-    except json.JSONDecodeError:
-        return {}
+    with _LOCK:
+        try:
+            users = json.loads(USER_DB.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            raise UserStoreError(f"{USER_DB} cannot be read. Repair or restore it.") from exc
+    if not isinstance(users, dict):
+        raise UserStoreError(f"{USER_DB} is damaged. Repair or restore it.")
+    return users
 
 
 def _save(users: dict) -> None:
-    USER_DB.write_text(json.dumps(users, indent=2), encoding="utf-8")
+    """Replace the file in one step, so a crash cannot leave half of it."""
+    handle, name = tempfile.mkstemp(dir=USER_DB.parent, prefix="users.json.")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            json.dump(users, file, indent=2)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(name, USER_DB)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _is_email(text: str) -> bool:
+    name, _, domain = text.partition("@")
+    plain = text.isprintable() and " " not in text and "@" not in domain
+    return bool(name and domain) and plain and len(text) <= EMAIL_MAX
 
 
 def _find_by_email(users: dict, email: str):
@@ -70,26 +102,22 @@ def _find_by_google_id(users: dict, google_id: str):
 
 # ── public API ────────────────────────────────────────────────────────────────
 
+def find_account(identifier):
+    """Return the key of the account with this user name or email, or None."""
+    users = _load()
+    return identifier if identifier in users else _find_by_email(users, identifier)[0]
+
+
 def authenticate_user(identifier, password):
     """Authenticate by username/key OR email + password."""
     if not identifier or not password:
         return False, "Email and password are required.", None
 
-    users = _load()
-    record = users.get(identifier)
-    key = identifier
-    if record is None:
-        key, record = _find_by_email(users, identifier)
-
-    if not record:
-        return False, "We couldn't find an account with those details.", None
-
-    stored = record.get("password_hash")
-    if not stored:
-        return False, "This account uses Google sign-in. Continue with Google.", None
-
-    if not check_password_hash(stored, password):
-        return False, "Incorrect password.", None
+    key = find_account(identifier)
+    stored = (get_user(key) or {}).get("password_hash")
+    # The same answer for every failure does not reveal which accounts exist.
+    if not check_password_hash(stored or _UNUSED_HASH, password) or not stored:
+        return False, LOGIN_FAILED, None
 
     if stored in PUBLISHED_HASHES:
         return (
@@ -108,7 +136,7 @@ def register_user(name, email, password):
 
     if not name:
         return False, "Please enter your name.", None
-    if "@" not in email or len(email) < EMAIL_MIN:
+    if not _is_email(email):
         return False, "Please enter a valid email address.", None
     if len(password or "") < PASSWORD_MIN:
         return False, f"Password must be at least {PASSWORD_MIN} characters.", None
@@ -117,7 +145,7 @@ def register_user(name, email, password):
         users = _load()
         existing_key, _ = _find_by_email(users, email)
         if existing_key is not None:
-            return False, "An account with this email already exists.", None
+            return False, "Could not create this account. If you already have one, sign in.", None
 
         users[email] = {
             "password_hash": generate_password_hash(password),
@@ -126,6 +154,7 @@ def register_user(name, email, password):
             "role": "user",
             "google_id": None,
             "created_at": _now(),
+            "session_token": secrets.token_hex(8),
         }
         _save(users)
 
@@ -154,32 +183,29 @@ def set_password(key, password):
             },
         )
         record["password_hash"] = generate_password_hash(password)
+        # Ends every login session that started with the old password.
+        record["session_token"] = secrets.token_hex(8)
         _save(users)
     return True, f"Password saved for {key}."
 
 
-def upsert_google_user(google_id, email, name):
-    """Find or create an account for a verified Google identity. Returns key."""
-    email = (email or "").strip().lower()
+def upsert_google_user(google_id, email, name, email_verified=False):
+    """Find or create the account of a Google identity. Returns its key.
+
+    Returns None when another account already uses the email. Registration does
+    not verify emails, so that account may belong to someone else.
+    """
+    email = (email or "").strip().lower() if email_verified else ""
     name = (name or "").strip() or (email.split("@")[0] if email else "Member")
 
     with _LOCK:
         users = _load()
 
-        key, record = _find_by_google_id(users, google_id)
-        if record is None and email:
-            key, record = _find_by_email(users, email)
-
-        if record is not None:
-            # Link / refresh Google identity on the existing record.
-            record["google_id"] = google_id
-            if email and not record.get("email"):
-                record["email"] = email
-            if name and not record.get("display_name"):
-                record["display_name"] = name
-            users[key] = record
-            _save(users)
+        key, _ = _find_by_google_id(users, google_id)
+        if key is not None:
             return key
+        if _find_by_email(users, email)[0] is not None:
+            return None
 
         new_key = email or f"google-{google_id}"
         users[new_key] = {
@@ -189,6 +215,7 @@ def upsert_google_user(google_id, email, name):
             "role": "user",
             "google_id": google_id,
             "created_at": _now(),
+            "session_token": secrets.token_hex(8),
         }
         _save(users)
         return new_key

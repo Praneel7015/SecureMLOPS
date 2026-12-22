@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import os
 import shutil
@@ -9,7 +10,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 load_dotenv()
 
-from flask import Flask, flash, g, redirect, render_template, request, send_from_directory, session, url_for, jsonify
+from flask import Flask, abort, g, redirect, request, send_from_directory, session, url_for, jsonify
 from werkzeug.utils import secure_filename
 
 from auth.auth_service import (
@@ -870,14 +871,18 @@ def analyze():
         )
         _finalise(result)
         log_security_event(username, result)
-        flash(integrity["message"], "error")
-        return render_template(
-            "index.html",
-            result=result,
-            selected_image_url=_sample_url(selected_sample),
-            sample_images=sample_images,
-            selected_sample=selected_sample or None,
-        )
+        if wants_json:
+            return jsonify(
+                {
+                    "success": False,
+                    "message": integrity["message"],
+                    "result": result,
+                    "selected_image_url": _sample_url(selected_sample),
+                    "sample_images": sample_images,
+                    "selected_sample": selected_sample or None,
+                }
+            ), 503
+        return redirect(url_for("index"))
     # ────────────────────────────────────────────────────────────────────────
     # ── ACCESS ANALYSIS  ───────────────────────
     # ────────────────────────────────────────────────────────────────────────
@@ -904,14 +909,18 @@ def analyze():
         )
         _finalise(result)
         log_security_event(username, result)
-        flash(f"Access blocked: {access_result['reason']}", "error")
-        return render_template(
-            "index.html",
-            result=result,
-            selected_image_url=_sample_url(selected_sample),
-            sample_images=sample_images,
-            selected_sample=selected_sample or None,
-        )
+        if wants_json:
+            return jsonify(
+                {
+                    "success": False,
+                    "message": f"Access blocked: {access_result['reason']}",
+                    "result": result,
+                    "selected_image_url": _sample_url(selected_sample),
+                    "sample_images": sample_images,
+                    "selected_sample": selected_sample or None,
+                }
+            ), 403
+        return redirect(url_for("index"))
     # ── Optional custom model validation ───────────────────────────────────
     custom_model = None
     model_meta = None
@@ -964,13 +973,13 @@ def analyze():
     ts = datetime.now().strftime("%Y%m%d%H%M%S")
     if uploaded_file and uploaded_file.filename:
         filename = f"{ts}_{secure_filename(uploaded_file.filename)}"
-        file_path = UPLOAD_DIR / filename
+        file_path = _user_image_dir(username) / filename
         uploaded_file.save(file_path)
         selected_image_url = url_for("uploaded_file", filename=filename)
     else:
         sample_path = _safe_sample(selected_sample)
         filename = f"{ts}_{sample_path.name}"
-        file_path = UPLOAD_DIR / filename
+        file_path = _user_image_dir(username) / filename
         shutil.copy2(sample_path, file_path)
         selected_image_url = url_for("sample_image", filename=sample_path.name)
 
@@ -1236,9 +1245,16 @@ def analyze():
     return redirect(url_for("index"))
 
 
-@app.route("/uploads/<path:filename>")
+@app.route("/uploads/<filename>")
 def uploaded_file(filename):
-    return send_from_directory(app.config["UPLOAD_FOLDER"], filename)
+    username = session.get("user")
+    if not username:
+        abort(401)
+    # Only the caller's own folder is ever searched, so another user's image,
+    # a dataset or a model gives the same 404 as a file that does not exist.
+    response = send_from_directory(_user_image_dir(username), filename)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @app.route("/sample-images/<path:filename>")
@@ -1247,6 +1263,14 @@ def sample_image(filename):
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _user_image_dir(username: str) -> Path:
+    """Return the folder that holds one user's analysed images."""
+    owner = hashlib.sha256(username.encode("utf-8")).hexdigest()
+    folder = Path(app.config["UPLOAD_FOLDER"]) / "images" / owner
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")

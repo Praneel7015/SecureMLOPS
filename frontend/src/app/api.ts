@@ -121,7 +121,21 @@ export type FlaggedSample = {
   preview_url?: string;
 };
 
+export type LabelSuspect = {
+  relative_path: string;
+  filename: string;
+  class_name: string;
+  suggested_class: string;
+  neighbor_agreement: number;
+  preview_url?: string;
+};
+
 export type DatasetSecurityReport = {
+  label_check_available?: boolean;
+  label_check_message?: string;
+  label_suspect_count?: number;
+  label_suspect_ratio?: number;
+  label_suspects?: LabelSuspect[];
   scan_status?: string;
   scan_available?: boolean;
   images_scanned?: number;

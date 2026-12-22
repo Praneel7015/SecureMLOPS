@@ -67,9 +67,15 @@ export function DatasetSecurityReportCard({
       <div className="grid grid-cols-2 gap-3 font-mono text-sm text-muted-foreground">
         <div>Images Scanned: <span className="text-foreground">{report.images_scanned ?? 0}</span></div>
         <div>Suspicious Samples: <span className="text-foreground">{report.suspicious_count ?? 0}</span></div>
+        <div>
+          Suspect Labels:{' '}
+          <span className="text-foreground">
+            {report.label_check_available ? report.label_suspect_count ?? 0 : 'Not checked'}
+          </span>
+        </div>
         <div>Average Risk Score: <span className="text-foreground">{report.average_poison_probability ?? 'N/A'}</span></div>
         <div>Highest Poison Probability: <span className="text-foreground">{formatPercent(report.highest_poison_probability)}</span></div>
-        <div>Detector: <span className="text-foreground">{report.detector_type || 'MLP'}</span></div>
+        <div>Detector: <span className="text-foreground">{report.detector_type || 'Unknown'}</span></div>
         <div>Training Decision: <span className="text-foreground uppercase">{report.training_decision || 'allow'}</span></div>
       </div>
 

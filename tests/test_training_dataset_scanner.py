@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import Detection.poisoning as poisoning
+import training.dataset_scanner as scanner
 from training.dataset_scanner import (
     collect_dataset_image_paths,
     evaluate_training_start,
@@ -15,8 +17,7 @@ _ARTIFACTS_DIR = Path(__file__).resolve().parent.parent / "Detection" / "securit
 requires_poisoning_artifacts = pytest.mark.skipif(
     not all((_ARTIFACTS_DIR / name).is_file() for name in (
         "attacked_model_multi_attack.pth",
-        "detector_mlp.pkl",
-        "scaler.pkl",
+        "poisoning_detector.json",
         "detector_config.json",
     )),
     reason="Poisoning detector artifacts missing",
@@ -123,3 +124,60 @@ def test_runtime_optional_scan_mode_runs_without_architecture_gate() -> None:
         scan_mode="runtime_optional",
     )
     assert "poisoning_available" in results[0]
+
+
+def _scan(monkeypatch: pytest.MonkeyPatch, root: Path, labels: list[str], truth: list[str], scores: list[float]) -> dict:
+    """Scan a folder whose embeddings follow the true classes."""
+    names = sorted(set(truth))
+    rng = np.random.default_rng(1)
+    paths = []
+    vectors = {}
+    for i, (label, actual) in enumerate(zip(labels, truth, strict=True)):
+        path = root / label / f"{i:03}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"image")
+        paths.append(path)
+        vectors[path] = np.eye(len(names))[names.index(actual)] * 8 + rng.normal(size=len(names))
+    score = dict(zip(paths, scores, strict=True))
+
+    def evaluate(items, *, scan_mode, collect_embeddings):
+        collect_embeddings.append(np.stack([vectors[p] for p in items]))
+        return [{"poisoning_available": True, "poisoning_probability": score[p]} for p in items]
+
+    monkeypatch.setattr(scanner, "evaluate_poisoning_batch", evaluate)
+    monkeypatch.setattr(scanner, "emit_event", lambda **_: None)
+    return scan_dataset_for_poisoning(root, dataset_id="ds")
+
+
+def test_one_confident_image_does_not_block(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    truth = ["cat", "dog"] * 50
+    report = _scan(monkeypatch, tmp_path, truth, truth, [0.99] + [0.01] * 99)
+    assert report["suspicious_count"] == 1
+    assert report["training_decision"] == "allow"
+    assert "1 low-severity" in report["recommendation"]
+
+    report = _scan(monkeypatch, tmp_path, truth, truth, [0.99] * 10 + [0.01] * 90)
+    assert report["training_decision"] == "block"
+
+
+def test_flipped_labels_warn_and_are_listed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    truth = ["cat", "dog"] * 50
+    clean = _scan(monkeypatch, tmp_path / "clean", truth, truth, [0.01] * 100)
+    assert clean["label_check_available"] and clean["label_suspect_count"] == 0
+
+    labels = ["dog" if i in (0, 2, 4, 6, 8) else name for i, name in enumerate(truth)]
+    report = _scan(monkeypatch, tmp_path / "flipped", labels, truth, [0.01] * 100)
+    listed = {(item["filename"], item["class_name"], item["suggested_class"]) for item in report["label_suspects"]}
+    assert listed == {(f"{i:03}.png", "dog", "cat") for i in (0, 2, 4, 6, 8)}
+    assert report["training_decision"] == "warn"
+    assert evaluate_training_start({"poisoning_scan": report})[0] is True
+
+
+@pytest.mark.parametrize(
+    ("truth", "reason"),
+    [(["cat"] * 40, "two classes"), (["cat", "dog"] * 10, "more than 15 images")],
+)
+def test_label_check_says_when_it_cannot_judge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, truth: list[str], reason: str) -> None:
+    report = _scan(monkeypatch, tmp_path, truth, truth, [0.01] * len(truth))
+    assert report["label_check_available"] is False
+    assert reason in report["label_check_message"]

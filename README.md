@@ -141,6 +141,35 @@ Dev URL: `http://127.0.0.1:5173`
 - Uploaded checkpoints are validated before loading and must include required metadata.
 - Only ResNet18, EfficientNet-B0, and MobileNetV3 checkpoints are accepted.
 
+## Dataset Poisoning Scan
+
+Every uploaded training dataset gets two checks. Results appear on the training page.
+
+| Check | Finds | Effect |
+|---|---|---|
+| Trigger detector | Images with a pasted shape, as in backdoor attacks | Warns at 3% of images, blocks at 8%. One image alone never blocks |
+| Label check | Images that look like another class | Warns at 3% of images. Never blocks |
+
+The detector is a logistic regression on ResNet18 features, stored as JSON. It was
+measured on images that were not used for training:
+
+| Images | Flagged |
+|---|---|
+| Red squares and colored shapes | 49 of 49 |
+| Faint translucent squares | 1 of 25 |
+| Clean small images | 0 of 109 |
+| Clean food and pet photos | 0 of 80 |
+| Clean satellite photos, a kind it never trained on | 2 of 60 |
+
+It misses faint triggers, and may miss kinds of trigger that it has not seen. In
+separate tests the label check found 32% of labels when 10% were flipped, and
+30% of its suspects were correct labels. It needs more than 15 images in a class.
+A clean result does not prove that a dataset is safe.
+
+To retrain, run `python -m training.train_poisoning_detector DATASET PHOTOS HELD_OUT`
+and set the thresholds in `detector_config.json` to the printed value. The current
+file used clean photos from the training splits of Food-101, Oxford-IIIT Pet and Beans.
+
 ## Drift Detection
 
 SecureMLOPS includes lightweight drift detection for inference inputs:
@@ -161,6 +190,12 @@ Methodology summary:
 ```powershell
 pytest
 ```
+
+Build the frontend first, or three route tests fail. Lint with `uvx ruff check .`
+and install the commit hooks with `uvx pre-commit install`. GitHub runs the same
+checks, plus secret, dependency and CodeQL scans, on every pull request.
+
+Set `FLASK_DEBUG=1` to turn on the debugger and automatic reload.
 
 ## Additional Docs
 

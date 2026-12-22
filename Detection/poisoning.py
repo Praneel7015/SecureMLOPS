@@ -1,9 +1,10 @@
 """
-MLP-based data poisoning detector for ResNet18 multilayer embedding space.
+Data poisoning detector for ResNet18 multilayer embedding space.
 
 Uses a fixed victim model (attacked_model_multi_attack.pth) to extract layer2,
 layer3, and avgpool embeddings, scales them, augments with L2 norm / confidence /
-entropy, and scores with a persisted sklearn MLP classifier.
+entropy, and scores with logistic regression weights stored as JSON. Rebuild
+them with training/train_poisoning_detector.py.
 
 Poisoning detection is only active when the active inference architecture is
 ResNet18-compatible; other architectures receive an explicit unavailable state.
@@ -15,7 +16,6 @@ import logging
 from pathlib import Path
 from typing import Any
 
-import joblib
 import numpy as np
 import torch
 import torch.nn as nn
@@ -33,8 +33,7 @@ _CONFIG_PATH = _MODELS_DIR / "detector_config.json"
 _IMAGENET_MEAN = [0.485, 0.456, 0.406]
 _IMAGENET_STD = [0.229, 0.224, 0.225]
 
-_MLP_CANDIDATES = ("poisoning_mlp.pkl", "detector_mlp.pkl")
-_SCALER_NAME = "scaler.pkl"
+_DETECTOR_NAME = "poisoning_detector.json"
 
 _config: dict[str, Any] | None = None
 _victim_model: nn.Module | None = None
@@ -194,72 +193,67 @@ def _load_config() -> dict[str, Any] | None:
         return None
 
 
-def _resolve_mlp_path() -> Path | None:
-    for name in _MLP_CANDIDATES:
-        candidate = _MODELS_DIR / name
-        if candidate.is_file():
-            return candidate
-    return None
+class JsonScaler:
+    """Standardize embeddings with saved means and scales."""
+
+    def __init__(self, mean: list[float], scale: list[float]) -> None:
+        self.mean = np.asarray(mean, dtype=np.float64)
+        self.scale = np.asarray(scale, dtype=np.float64)
+        if self.mean.shape != self.scale.shape or not (self.scale > 0).all():
+            raise ValueError("Invalid detector scaling.")
+        self.n_features_in_ = len(self.mean)
+
+    def transform(self, values: np.ndarray) -> np.ndarray:
+        return (values - self.mean) / self.scale
+
+
+class JsonDetector:
+    """Logistic regression loaded from JSON. Loading it cannot run code."""
+
+    classes_ = np.array([0, 1])
+
+    def __init__(self, weights: list[float], bias: float) -> None:
+        self.weights = np.asarray(weights, dtype=np.float64)
+        self.bias = float(bias)
+        if not np.isfinite(self.weights).all() or not np.isfinite(self.bias):
+            raise ValueError("Invalid detector weights.")
+        self.n_features_in_ = len(self.weights)
+
+    def predict_proba(self, values: np.ndarray) -> np.ndarray:
+        margin = np.clip(values @ self.weights + self.bias, -60, 60)
+        poisoned = 1 / (1 + np.exp(-margin))
+        return np.column_stack([1 - poisoned, poisoned])
+
+
+def _load_artifact() -> bool:
+    """Load the classifier and its scaler together from one JSON file."""
+    global _mlp_detector, _scaler
+    if _mlp_detector is not None and _scaler is not None:
+        return True
+    path = _MODELS_DIR / _DETECTOR_NAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        scaler = JsonScaler(data["mean"], data["scale"])
+        detector = JsonDetector(data["weights"], data["bias"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _warn_once("detector_failed", f"Failed to load poisoning detector: {exc}")
+        _emit_poisoning_event(
+            "poisoning.detector_failure",
+            "Poisoning detector load failure",
+            type(exc).__name__,
+            {"artifact": path.name},
+        )
+        return False
+    _scaler, _mlp_detector = scaler, detector
+    return True
 
 
 def _load_mlp_detector() -> Any | None:
-    global _mlp_detector
-    if _mlp_detector is not None:
-        return _mlp_detector
-
-    path = _resolve_mlp_path()
-    if path is None:
-        _warn_once("mlp_missing", "Poisoning MLP artifact missing (poisoning_mlp.pkl / detector_mlp.pkl)")
-        _emit_poisoning_event(
-            "poisoning.detector_failure",
-            "Poisoning MLP artifact missing",
-            "Expected poisoning_mlp.pkl or detector_mlp.pkl in security_models.",
-        )
-        return None
-
-    try:
-        detector = joblib.load(path)
-        _mlp_detector = detector
-        return detector
-    except Exception as exc:
-        _warn_once("mlp_corrupt", f"Failed to load poisoning MLP: {exc}")
-        _emit_poisoning_event(
-            "poisoning.detector_failure",
-            "Poisoning MLP load failure",
-            str(exc),
-            {"artifact": path.name},
-        )
-        return None
+    return _mlp_detector if _load_artifact() else None
 
 
 def _load_scaler() -> Any | None:
-    global _scaler
-    if _scaler is not None:
-        return _scaler
-
-    path = _MODELS_DIR / _SCALER_NAME
-    if not path.is_file():
-        _warn_once("scaler_missing", f"Poisoning scaler missing: {path}")
-        _emit_poisoning_event(
-            "poisoning.detector_failure",
-            "Poisoning scaler missing",
-            f"Expected {_SCALER_NAME} in security_models.",
-        )
-        return None
-
-    try:
-        scaler = joblib.load(path)
-        _scaler = scaler
-        return scaler
-    except Exception as exc:
-        _warn_once("scaler_corrupt", f"Failed to load poisoning scaler: {exc}")
-        _emit_poisoning_event(
-            "poisoning.detector_failure",
-            "Poisoning scaler load failure",
-            str(exc),
-            {"artifact": path.name},
-        )
-        return None
+    return _scaler if _load_artifact() else None
 
 
 def _torch_load_state(path: Path, device: torch.device) -> dict[str, Any] | None:
@@ -460,7 +454,7 @@ def _available_result(
         "poisoning_score": round(probability, 4),
         "poisoning_severity": severity,
         "poisoning_status": status,
-        "poisoning_detector": str(config.get("detector_type", "MLP")),
+        "poisoning_detector": str(config.get("detector_type", "Logistic regression")),
         "poisoning_embedding_source": "ResNet18 Multi-Layer",
         "poisoning_reasons": reasons,
         "poisoning_threshold": threshold,
@@ -470,16 +464,14 @@ def _available_result(
 
 def detector_runtime_status() -> dict[str, Any]:
     config = _load_config()
-    mlp_path = _resolve_mlp_path()
-    scaler_path = _MODELS_DIR / _SCALER_NAME
+    detector_path = _MODELS_DIR / _DETECTOR_NAME
     victim_name = str((config or {}).get("victim_model", "attacked_model_multi_attack.pth"))
     victim_path = _MODELS_DIR / victim_name
 
     artifacts_ok = all(
         [
             config is not None,
-            mlp_path is not None and mlp_path.is_file(),
-            scaler_path.is_file(),
+            detector_path.is_file(),
             victim_path.is_file(),
         ]
     )
@@ -494,9 +486,9 @@ def detector_runtime_status() -> dict[str, Any]:
     return {
         "available": runtime_ok,
         "artifacts_present": artifacts_ok,
-        "detector_type": (config or {}).get("detector_type", "MLP"),
+        "detector_type": (config or {}).get("detector_type", "Logistic regression"),
         "victim_model": victim_name,
-        "mlp_artifact": mlp_path.name if mlp_path else None,
+        "mlp_artifact": detector_path.name if detector_path.is_file() else None,
     }
 
 
@@ -506,6 +498,7 @@ def evaluate_poisoning_batch(
     *,
     model_type: str | None = None,
     scan_mode: str = "inference",
+    collect_embeddings: list[np.ndarray] | None = None,
 ) -> list[dict[str, Any]]:
     if not image_sources:
         return []
@@ -538,7 +531,7 @@ def evaluate_poisoning_batch(
 
     input_size = int(config.get("input_size", 128))
     batch_size = max(1, int(config.get("batch_size", 32)))
-    threshold = float(config.get("threshold", 0.67))
+    threshold = float(config.get("threshold", 0.8602))
     poison_idx = _poison_class_index(detector, config)
 
     tensors = [_load_image_tensor(source, input_size) for source in image_sources]
@@ -548,6 +541,8 @@ def evaluate_poisoning_batch(
         for start in range(0, len(tensors), batch_size):
             batch = torch.cat(tensors[start : start + batch_size], dim=0)
             logits, embeddings = _extract_batch_features(batch, device, config)
+            if collect_embeddings is not None:
+                collect_embeddings.append(embeddings.cpu().numpy())
             scaled = scaler.transform(embeddings.cpu().numpy())
             scaled_tensor = torch.from_numpy(scaled).to(device=device, dtype=torch.float32)
             augmented = _augment_features(scaled_tensor, logits)

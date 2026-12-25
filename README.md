@@ -172,6 +172,31 @@ To retrain, run `python -m training.train_poisoning_detector DATASET PHOTOS HELD
 and set the thresholds in `detector_config.json` to the printed value. The current
 file used clean photos from the training splits of Food-101, Oxford-IIIT Pet and Beans.
 
+## Altered Photo Check
+
+Each photo that you analyze is checked for changes made to fool a model. A small network
+(240,962 values, `Detection/security_models/photo_detector.pth`) reads up to 48 sections of
+96 by 96 pixels at the original resolution. It depends neither on the subject nor on the
+model in use. A found change adds to the risk score. Photos with a side below 96 pixels are
+shown as not checked.
+
+The final test ran once, on photos and attacked networks that no choice had used:
+
+| Photos | False alarms | Attacks found | Older detector: false alarms, found |
+|---|---|---|---|
+| COCO, 400 photos of 224 and 480 pixels | 0% | 82% | 43%, 57% |
+| Urban100, 100 photos, most 1,000 pixels or wider | 3% | 78% | 32%, 33% |
+
+What it misses:
+
+- Photos that were saved again as JPEG after the attack. At quality 60 it found 19% and 20%.
+- A slow, patient attack. It found 12 of 60 at a strength of 2 of 255 and none at 8 of 255.
+- An attacker who has this detector. It found none of 60. The file is public, so assume
+  that a serious attacker has it.
+- Camera noise caused false alarms on 6% of photos in both sets.
+
+A photo that passes is not proven safe. More in [docs/security.md](docs/security.md#photo-detector).
+
 ## Drift Detection
 
 SecureMLOPS includes lightweight drift detection for inference inputs:
@@ -403,10 +428,9 @@ password, even when the email is the same.
 
 ## How The Integrity Check Works
 
-The integrity layer verifies three things:
+The integrity layer verifies two things:
 
 - Protected source and detector files listed in `config/integrity.json`
-- The private detector weights, once `python modelinti.py` has recorded them
 - The fingerprint of the initialized EfficientNet-B0 model weights
 
 This means the app is not only checking whether key code files changed, but also whether the loaded model weights still match the expected fingerprint.

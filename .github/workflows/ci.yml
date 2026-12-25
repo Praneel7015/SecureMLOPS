@@ -49,7 +49,6 @@ jobs:
           uv venv --python 3.14
           uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           uv pip install -r requirements.txt
-      # Tests that need the private adversarial weights are skipped here.
       - run: uv run --no-project python -m pytest -q -rs
 
   # Require only this job in the branch rules.

@@ -257,12 +257,10 @@ class Attack:
         return Path.touch, (self.target,)
 
 
-@pytest.mark.parametrize("module", ["adversarial", "poisoning"])
 @pytest.mark.parametrize("zipped", [True, False])
-def test_detector_weights_cannot_run_code(tmp_path, module, zipped):
-    import importlib
+def test_detector_weights_cannot_run_code(tmp_path, zipped):
+    from Detection import poisoning as detector
 
-    detector = importlib.import_module(f"Detection.{module}")
     proof, weights = tmp_path / "proof", tmp_path / "weights.pt"
     if zipped:
         torch.save({"a": Attack(proof)}, weights)

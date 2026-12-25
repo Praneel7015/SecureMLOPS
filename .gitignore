@@ -46,7 +46,6 @@ uploads/*
 TODO.md
 # Local secrets and overrides
 auth/users.json*
-config/integrity.local.json
 training_state/*.damaged-*
 auth/secret_key.txt
 .env

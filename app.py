@@ -23,6 +23,7 @@ from auth.auth_service import (
     get_user,
 )
 from core.runtime import get_device
+from Detection.adversarial import PHOTO_REASONS
 from Detection.custom_pipeline import process_custom_image
 from Detection.model_loader import load_model as load_default_model
 from Detection.preprocessing import preprocess_image_with_size
@@ -1338,6 +1339,7 @@ def analyze():
         verdict=detection["verdict"],
         anomaly=detection["anomaly"],
         adversarial=detection["adversarial"],
+        adversarial_available=detection["adversarial_available"],
         issues=detection["issues"],
         drift_score=detection.get("drift_score"),
         drift_severity=detection.get("drift_severity"),
@@ -1564,11 +1566,10 @@ def _build_pipeline(result: dict) -> list:
         },
         {
             "id": "adversarial", "number": "8", "title": "Adversarial Detection", "label": "Attack Probe",
-            "body": _join_reasons(detection.get("issues", []), "Prediction stable under perturbation checks.", {"prediction is fragile to FGSM perturbation", "prediction is unstable under image transforms"}),
+            "body": _join_reasons(detection.get("issues", []), "No sign of alterations.", PHOTO_REASONS),
             "details": [
-                {"label": "FGSM Drop", "value": _dec(detection.get("fgsm_confidence_drop"))},
-                {"label": "Transform Drop", "value": _dec(detection.get("transform_confidence_drop"))},
-                {"label": "Unstable", "value": ", ".join(detection.get("transform_instability", [])) or "None"},
+                {"label": "Alteration Score", "value": _dec(detection.get("adversarial_score"))},
+                {"label": "Sticker Score", "value": _dec(detection.get("sticker_score"))},
             ],
         },
         {
@@ -1617,6 +1618,9 @@ def _build_pipeline(result: dict) -> list:
             if detection.get("adversarial"):
                 step["status"] = "fail"
                 step["badge"] = "ADVERSARIAL"
+            elif detection and not detection.get("adversarial_available"):
+                step["status"] = "warn"
+                step["badge"] = "NOT CHECKED"
         elif step["id"] == "decision":
             if status == "allowed":
                 step["badge"] = "ALLOW"
@@ -1667,11 +1671,13 @@ def _build_audit(result: dict) -> list:
             "decision": "warn" if det.get("anomaly") else "pass",
             "message": "Suspicious confidence profile detected." if det.get("anomaly") else "Confidence profile normal.",
         })
-        logs.append({
-            "stage": "ADVERSARIAL",
-            "decision": "fail" if det.get("adversarial") else "pass",
-            "message": "Adversarial checks triggered." if det.get("adversarial") else "Perturbation checks stable.",
-        })
+        if det.get("adversarial"):
+            decision, message = "fail", "The photo may have been altered to fool the model."
+        elif det.get("adversarial_available"):
+            decision, message = "pass", "No sign of alterations."
+        else:
+            decision, message = "warn", "The photo was not checked for alterations."
+        logs.append({"stage": "ADVERSARIAL", "decision": decision, "message": message})
 
     final = {"allowed": "pass", "allowed_with_warning": "warn", "blocked": "fail"}.get(result.get("status"), "warn")
     logs.append({"stage": "DECISION", "decision": final, "message": result.get("decision_reason", "Decision completed.")})

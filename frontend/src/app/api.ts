@@ -45,6 +45,7 @@ export type AnalysisResult = {
   verdict?: string;
   anomaly?: boolean;
   adversarial?: boolean;
+  adversarial_available?: boolean;
   runtime_poison_suspicion?: boolean;
   runtime_poison_probability?: number | null;
   runtime_poison_severity?: string;

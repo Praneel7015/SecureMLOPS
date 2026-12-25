@@ -36,7 +36,7 @@ def process_custom_image(
     ]
 
     anomaly_result = evaluate_anomaly(probs)
-    adv_result = is_adversarial(model, input_tensor)
+    adv_result = is_adversarial(image_file)
 
     issues = []
     issues.extend(anomaly_result["reasons"])
@@ -60,6 +60,9 @@ def process_custom_image(
         "top5": top5,
         "anomaly": anomaly_result["flag"],
         "adversarial": adv_result["flag"],
+        "adversarial_available": adv_result["available"],
+        "adversarial_score": adv_result.get("score"),
+        "sticker_score": adv_result.get("sticker_score"),
         "verdict": verdict,
         "anomaly_score": anomaly_result["score"],
         "top1_confidence": anomaly_result["top1_confidence"],

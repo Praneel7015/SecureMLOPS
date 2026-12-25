@@ -30,10 +30,15 @@ per account and address. It does not look for guesses spread over many of them.
 them on purpose, run `python modelinti.py` and commit the result. A test fails when
 this is forgotten.
 
-The private weights `adv_model.pt` and `victim_resnet50.pt` are optional. Without them
-the app works as before. On a machine that has them, run `python modelinti.py` once. It
-writes `config/integrity.local.json`, which Git ignores. From then on a changed or
-missing weight file blocks analysis.
+## Photo detector
+
+`Detection/adversarial.py` checks analyzed photos with weights that are part of this
+repository. It replaces a detector that needed two private files. The app no longer reads
+`adv_model.pt`, `victim_resnet50.pt` or `config/integrity.local.json`, so you can delete them.
+
+Because the weights are public, someone can build an attack that the detector does not see.
+In our test this always worked. Treat a warning as useful and a pass as no proof. The
+README lists the measured results.
 
 ## After updating from an older version
 
@@ -48,13 +53,11 @@ missing weight file blocks analysis.
 
    Set a new password for each with `python -m auth.set_password NAME`. This also signs
    out every open session of the account.
-3. If you have the private detector weights, run `python modelinti.py`.
 
 ## Not tested
 
 - A real Google sign-in. The tests use a stand-in for Google.
 - A real PostgreSQL server, a proxy or HTTPS.
-- Analysis on a GPU. CI has no private detector weights. Their tests passed on a CPU
-  with the original files on 2026-12-22.
+- Analysis on a GPU.
 - Windows.
 - Load and denial of service. Only the single limits above are tested.

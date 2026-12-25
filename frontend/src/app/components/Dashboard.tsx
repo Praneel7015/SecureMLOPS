@@ -1279,7 +1279,14 @@ export function Dashboard({
                         <div>Risk: {backendResult.risk_level}</div>
                         <div>Status: {backendResult.status.replaceAll('_', ' ')}</div>
                         <div>Anomaly: {backendResult.anomaly ? 'Detected' : 'Normal'}</div>
-                        <div>Adversarial: {backendResult.adversarial ? 'Detected' : 'Normal'}</div>
+                        <div>
+                          Adversarial:{' '}
+                          {backendResult.adversarial
+                            ? 'Detected'
+                            : backendResult.adversarial_available === false
+                              ? 'Not checked'
+                              : 'Normal'}
+                        </div>
                         <div className="rounded-md border border-border/60 bg-background/30 p-2 text-xs">
                           Runtime Poison Suspicion:{' '}
                           {backendResult.runtime_poison_suspicion
